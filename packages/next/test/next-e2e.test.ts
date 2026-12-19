@@ -87,4 +87,26 @@ describe('next dev end to end', () => {
       { timeout: 15000 }
     )
   })
+
+  it('merges a route handler error into its request span without a phantom span', async () => {
+    const response = await fetch(`http://127.0.0.1:${nextPort}/api/boom?attempt=1&token=secret`)
+    expect(response.status).toBe(500)
+    await vi.waitFor(
+      async () => {
+        const boomSpans = (await collector.store.recentSpans(100)).filter((entry) => entry.actualPath.startsWith('/api/boom'))
+        expect(boomSpans).toHaveLength(1)
+        const span = boomSpans[0]!
+        expect(span.actualPath).toBe('/api/boom?attempt=1&token=[redacted]')
+        expect(span.statusCode).toBe(500)
+        expect(span.error?.message).toBe('fixture exploded')
+        expect(span.error?.name).toBe('TypeError')
+        expect(span.error?.stack).toContain('fixture exploded')
+        expect(span.timing.duration).toBeGreaterThan(0)
+      },
+      { timeout: 20000 }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    const boomSpans = (await collector.store.recentSpans(100)).filter((entry) => entry.actualPath.startsWith('/api/boom'))
+    expect(boomSpans).toHaveLength(1)
+  })
 })

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { PROTOCOL_VERSION } from '@apiscope/core'
 import type { RequestSpan } from '@apiscope/core'
@@ -11,10 +11,12 @@ interface ReceivedMessage {
 
 async function createFakeCollector() {
   const received: ReceivedMessage[] = []
+  const upgradeAuthorizations: Array<string | undefined> = []
   const waiters: Array<() => void> = []
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await new Promise<void>((resolve) => server.once('listening', () => resolve()))
-  server.on('connection', (socket) => {
+  server.on('connection', (socket, request) => {
+    upgradeAuthorizations.push(request.headers.authorization)
     socket.on('message', (data) => {
       received.push(JSON.parse(String(data)) as ReceivedMessage)
       socket.send(JSON.stringify({ accepted: true }))
@@ -24,6 +26,7 @@ async function createFakeCollector() {
   return {
     server,
     received,
+    upgradeAuthorizations,
     url() {
       const address = server.address()
       if (address === null || typeof address === 'string') throw new Error('no address')
@@ -64,6 +67,7 @@ let transport: CollectorTransport
 let fake: Awaited<ReturnType<typeof createFakeCollector>>
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await transport.stop()
   await fake.close()
 })
@@ -121,5 +125,64 @@ describe('CollectorTransport', () => {
     for (const client of fake.server.clients) client.terminate()
     await fake.waitForMessages(2)
     expect(fake.received[1]?.type).toBe('handshake')
+  })
+
+  it('sends the ingest token as a bearer authorization header on the upgrade request', async () => {
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url(), app, ingestToken: 'option-token' })
+    transport.start()
+    await fake.waitForMessages(1)
+    expect(fake.upgradeAuthorizations).toEqual(['Bearer option-token'])
+  })
+
+  it('falls back to APISCOPE_INGEST_TOKEN and keeps sending it after reconnecting', async () => {
+    vi.stubEnv('APISCOPE_INGEST_TOKEN', 'env-token')
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url(), app, reconnectDelayMs: 50 })
+    transport.start()
+    await fake.waitForMessages(1)
+    for (const client of fake.server.clients) client.terminate()
+    await fake.waitForMessages(2)
+    expect(fake.upgradeAuthorizations).toEqual(['Bearer env-token', 'Bearer env-token'])
+  })
+
+  it('prefers the explicit option over the environment variable', async () => {
+    vi.stubEnv('APISCOPE_INGEST_TOKEN', 'env-token')
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url(), app, ingestToken: 'option-token' })
+    transport.start()
+    await fake.waitForMessages(1)
+    expect(fake.upgradeAuthorizations).toEqual(['Bearer option-token'])
+  })
+
+  it('sends no authorization header without a token', async () => {
+    vi.stubEnv('APISCOPE_INGEST_TOKEN', '')
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url(), app })
+    transport.start()
+    await fake.waitForMessages(1)
+    expect(fake.upgradeAuthorizations).toEqual([undefined])
+  })
+
+  it('never throws into the host when the token is not a valid header value', async () => {
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url(), app, ingestToken: 'bad\ntoken', reconnectDelayMs: 50 })
+    expect(() => transport.start()).not.toThrow()
+    expect(() => transport.sendBatch({ spans: [span('a')], childSpans: [], droppedCount: 0 })).not.toThrow()
+    expect(fake.upgradeAuthorizations).toEqual([])
+  })
+
+  it('never throws into the host when the collector url is malformed', async () => {
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: 'not a url', app, reconnectDelayMs: 50 })
+    expect(() => transport.start()).not.toThrow()
+  })
+
+  it('accepts an http collector url and connects over websocket', async () => {
+    fake = await createFakeCollector()
+    transport = new CollectorTransport({ collectorUrl: fake.url().replace('ws://', 'http://'), app })
+    transport.start()
+    await fake.waitForMessages(1)
+    expect(fake.received[0]?.type).toBe('handshake')
   })
 })

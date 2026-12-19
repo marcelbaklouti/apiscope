@@ -2,7 +2,7 @@ import { Inject, Injectable, type CallHandler, type ExecutionContext, type NestI
 import type { Observable } from 'rxjs'
 import { catchError } from 'rxjs/operators'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { newSpanId, type SpanError } from '@apiscope/core'
+import { errorForResponse, newSpanId, toSpanError, type SpanError } from '@apiscope/core'
 import { AdapterRuntime } from '@apiscope/adapter-node'
 import { joinRoutePaths } from './registry'
 
@@ -61,18 +61,19 @@ export class ApiscopeInterceptor implements NestInterceptor {
             const rawUrl = request.originalUrl ?? request.url ?? '/'
             const requestPayload = this.runtime.capturePayload(
               flattenHeaders(request.headers),
-              request.body === undefined ? undefined : JSON.stringify(request.body)
+              !this.runtime.capturesBodies || request.body === undefined ? undefined : JSON.stringify(request.body)
             )
             const responsePayload = this.runtime.capturePayload(
               flattenHeaders(response.getHeaders() as Record<string, string | string[] | number | undefined>),
               undefined
             )
+            const spanError = errorForResponse(response.statusCode, pending.error)
             this.runtime.recordSpan({
               id: pending.spanId,
               traceId: pending.traceId,
               method: request.method ?? 'GET',
               routePattern: pending.routePattern,
-              actualPath: rawUrl.split('?')[0] ?? rawUrl,
+              actualPath: this.runtime.capturePath(rawUrl),
               statusCode: response.statusCode,
               timing: {
                 start: pending.startedAtWall,
@@ -83,7 +84,7 @@ export class ApiscopeInterceptor implements NestInterceptor {
               runtime: 'node',
               ...(pending.parentSpanId === undefined ? {} : { parentSpanId: pending.parentSpanId }),
               ...(pending.loadRunId === undefined ? {} : { loadRunId: pending.loadRunId }),
-              ...(pending.error === undefined ? {} : { error: pending.error }),
+              ...(spanError === undefined ? {} : { error: spanError }),
               ...(requestPayload === undefined ? {} : { request: requestPayload }),
               ...(responsePayload === undefined ? {} : { response: responsePayload })
             })
@@ -92,9 +93,7 @@ export class ApiscopeInterceptor implements NestInterceptor {
       }
       return next.handle().pipe(
         catchError((error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error)
-          const stack = error instanceof Error ? error.stack : undefined
-          pending.error = { message, ...(stack === undefined ? {} : { stack }) }
+          if (pending.error === undefined) pending.error = toSpanError(error)
           throw error
         })
       )

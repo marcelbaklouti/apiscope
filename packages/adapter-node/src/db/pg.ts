@@ -23,16 +23,27 @@ function statementOf(first: unknown): string {
   return ''
 }
 
+function isSubmittable(first: unknown): boolean {
+  return first !== null && typeof first === 'object' && typeof (first as { submit?: unknown }).submit === 'function'
+}
+
+function shouldPassThrough(args: unknown[]): boolean {
+  try {
+    const first = args[0]
+    return isSubmittable(first) || typeof args[args.length - 1] === 'function' || statementOf(first) === ''
+  } catch {
+    return true
+  }
+}
+
 export function instrumentPg(candidate: unknown): void {
   const pg = candidate as PgModule & { [marker]?: boolean }
   if (pg[marker] === true) return
   for (const holder of [pg.Client.prototype, pg.Pool.prototype]) {
     const original = holder.query
     holder.query = function query(this: unknown, ...args: unknown[]) {
+      if (shouldPassThrough(args)) return original.apply(this, args)
       const statement = statementOf(args[0])
-      if (statement === '' || typeof args[args.length - 1] === 'function') {
-        return original.apply(this, args)
-      }
       return emitDbSpanAsync({
         system: 'postgresql',
         statement,

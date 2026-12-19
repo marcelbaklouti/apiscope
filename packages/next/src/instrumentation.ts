@@ -1,39 +1,39 @@
-import { AdapterRuntime, subscribeUndici } from '@apiscope/adapter-node'
-import { matchRoutePattern, scanNextRoutes } from './scanner'
+import { createAdapterRuntime, subscribeUndici, type AdapterOptions, type AdapterRuntime } from '@apiscope/adapter-node'
+import { scanNextRoutes } from './scanner'
 import { subscribeHttpServer } from './server-spans'
+import { RequestErrorCorrelator } from './request-errors'
 import { watchRoutes } from './watcher'
 
-export interface NextAdapterOptions {
-  appName: string
-  collectorUrl?: string
-  capture?: 'none' | 'headers' | 'full'
-  additionalRedactedHeaders?: string[]
+export type NextAdapterOptions = AdapterOptions & {
   projectDir?: string
-  runtime?: AdapterRuntime
 }
 
 export interface NextRequestErrorInfo {
   path: string
   method: string
+  headers?: Record<string, string | string[] | undefined>
 }
 
-export function withApiscope(options: NextAdapterOptions) {
+export interface ApiscopeNextInstrumentation {
+  register(): Promise<void>
+  onRequestError(error: unknown, request: NextRequestErrorInfo, context: unknown): Promise<void>
+  shutdown(): Promise<void>
+}
+
+function isNodeRuntime(): boolean {
+  return process.env.NEXT_RUNTIME === 'nodejs'
+}
+
+export function withApiscope(options: NextAdapterOptions): ApiscopeNextInstrumentation {
   const projectDir = options.projectDir ?? process.cwd()
-  let runtime: AdapterRuntime | null = options.runtime ?? null
+  const errorCorrelator = new RequestErrorCorrelator()
+  const cleanups: Array<() => void> = []
+  let runtime: AdapterRuntime | null = null
+  let registered = false
   let patterns: string[] = []
 
   const ensureRuntime = (): AdapterRuntime => {
-    if (runtime === null) {
-      runtime = new AdapterRuntime({
-        appName: options.appName,
-        framework: 'next',
-        ...(options.collectorUrl === undefined ? {} : { collectorUrl: options.collectorUrl }),
-        ...(options.capture === undefined ? {} : { capture: options.capture }),
-        ...(options.additionalRedactedHeaders === undefined
-          ? {}
-          : { additionalRedactedHeaders: options.additionalRedactedHeaders })
-      })
-    }
+    runtime ??= createAdapterRuntime('next', options)
     return runtime
   }
 
@@ -47,43 +47,30 @@ export function withApiscope(options: NextAdapterOptions) {
 
   return {
     async register(): Promise<void> {
-      if (process.env.NEXT_RUNTIME !== 'nodejs') return
       try {
+        if (!isNodeRuntime() || registered) return
         const activeRuntime = ensureRuntime()
+        if (!activeRuntime.enabled) return
+        registered = true
         activeRuntime.start()
         refreshRoutes()
-        subscribeHttpServer(activeRuntime, () => patterns)
-        subscribeUndici(activeRuntime)
-        watchRoutes(projectDir, refreshRoutes)
+        cleanups.push(subscribeHttpServer(activeRuntime, () => patterns, errorCorrelator))
+        cleanups.push(subscribeUndici(activeRuntime))
+        cleanups.push(watchRoutes(projectDir, refreshRoutes))
       } catch {}
     },
     async onRequestError(error: unknown, request: NextRequestErrorInfo, context: unknown): Promise<void> {
       void context
-      if (process.env.NEXT_RUNTIME !== 'nodejs') return
       try {
-        const activeRuntime = ensureRuntime()
-        const message = error instanceof Error ? error.message : String(error)
-        const digest =
-          typeof error === 'object' && error !== null && 'digest' in error ? String((error as { digest: unknown }).digest) : undefined
-        const stack = error instanceof Error ? error.stack : undefined
-        const ids = activeRuntime.newIds()
-        const path = request.path.split('?')[0] ?? request.path
-        activeRuntime.recordSpan({
-          id: ids.spanId,
-          traceId: ids.traceId,
-          method: request.method,
-          routePattern: matchRoutePattern(patterns, path),
-          actualPath: path,
-          statusCode: 500,
-          timing: { start: Date.now(), ttfb: null, duration: 0 },
-          framework: 'next',
-          runtime: 'node',
-          error: {
-            message,
-            ...(digest === undefined ? {} : { digest }),
-            ...(stack === undefined ? {} : { stack })
-          }
-        })
+        if (!registered || runtime === null) return
+        errorCorrelator.reportError(error, request, runtime.currentSpan()?.spanId ?? null)
+      } catch {}
+    },
+    async shutdown(): Promise<void> {
+      try {
+        for (const cleanup of cleanups.splice(0)) cleanup()
+        registered = false
+        if (options.runtime === undefined && runtime !== null) await runtime.shutdown()
       } catch {}
     }
   }

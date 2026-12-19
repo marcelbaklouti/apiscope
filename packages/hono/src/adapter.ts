@@ -2,10 +2,15 @@ import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { matchedRoutes } from 'hono/route'
 import {
   SpanBuffer,
+  buildActualPath,
   buildCapturedPayload,
+  isAdapterEnabled,
   newSpanId,
   newTraceId,
   parseTraceparent,
+  resolveCollectorUrl,
+  errorForResponse,
+  toSpanError,
   type CapturedPayload,
   type RequestSpan,
   type RouteRegistryEntry,
@@ -20,9 +25,19 @@ export interface HonoAdapterOptions {
   collectorUrl?: string
   capture?: 'none' | 'headers' | 'full'
   additionalRedactedHeaders?: string[]
+  additionalRedactedQueryParams?: string[]
   mode?: 'batch' | 'immediate'
+  ingestToken?: string
+  enabled?: boolean
   transport?: HttpCollectorTransport
 }
+
+export interface HonoAdapterHandle {
+  readonly enabled: boolean
+  shutdown(): Promise<void>
+}
+
+const disabledHandle: HonoAdapterHandle = { enabled: false, shutdown: async () => {} }
 
 export function detectRuntime(): Runtime {
   const globals = globalThis as { Bun?: unknown; Deno?: unknown; navigator?: { userAgent?: string } }
@@ -88,14 +103,30 @@ function executionContextOf(c: Context): { waitUntil(promise: Promise<unknown>):
   }
 }
 
-export function apiscopeHono(app: Hono, options: HonoAdapterOptions): { shutdown(): Promise<void> } {
+function requestPathOf(rawUrl: string, additionalRedactedQueryParams: string[]): string {
+  try {
+    const url = new URL(rawUrl)
+    return buildActualPath(`${url.pathname}${url.search}`, additionalRedactedQueryParams)
+  } catch {
+    return buildActualPath(rawUrl, additionalRedactedQueryParams)
+  }
+}
+
+export function apiscopeHono(app: Hono, options: HonoAdapterOptions): HonoAdapterHandle {
+  try {
+    if (!isAdapterEnabled(options.enabled)) return disabledHandle
+  } catch {
+    return disabledHandle
+  }
   const runtime = detectRuntime()
   const capture = options.capture ?? 'headers'
+  const additionalRedactedQueryParams = options.additionalRedactedQueryParams ?? []
   const transport =
     options.transport ??
     new HttpCollectorTransport({
-      collectorUrl: options.collectorUrl ?? 'http://127.0.0.1:4620',
-      app: { name: options.appName, framework: 'hono', runtime }
+      collectorUrl: resolveCollectorUrl(options.collectorUrl, 'http'),
+      app: { name: options.appName, framework: 'hono', runtime },
+      ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken })
     })
   const buffer = new SpanBuffer({ onFlush: (batch: SpanBatchPayload) => void transport.sendBatch(batch) })
 
@@ -116,21 +147,18 @@ export function apiscopeHono(app: Hono, options: HonoAdapterOptions): { shutdown
     } catch {}
     const startedAtWall = Date.now()
     const startedAtHighRes = performance.now()
-    let spanError: SpanError | undefined
+    let thrownError: SpanError | undefined
     try {
       await next()
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const stack = error instanceof Error ? error.stack : undefined
-      spanError = { message, ...(stack === undefined ? {} : { stack }) }
+      thrownError = toSpanError(error)
       throw error
     } finally {
       try {
-        if (spanError === undefined && c.error !== undefined) {
-          const caught = c.error
-          spanError = { message: caught.message, ...(caught.stack === undefined ? {} : { stack: caught.stack }) }
-        }
-        const path = new URL(c.req.url).pathname
+        const statusCode = thrownError !== undefined ? 500 : (c.res?.status ?? 500)
+        const handledError = thrownError ?? (c.error === undefined ? undefined : toSpanError(c.error))
+        const spanError = errorForResponse(statusCode, handledError)
+        const path = requestPathOf(c.req.url, additionalRedactedQueryParams)
         const requestPayload = capturePayload(headersToRecord(c.req.raw.headers))
         const spanContext = openSpanContext(c.req.raw.headers)
         const routePattern = resolveRoutePattern(c)
@@ -140,7 +168,7 @@ export function apiscopeHono(app: Hono, options: HonoAdapterOptions): { shutdown
           method: c.req.method,
           routePattern,
           actualPath: path,
-          statusCode: spanError !== undefined ? 500 : (c.res?.status ?? 500),
+          statusCode,
           timing: { start: startedAtWall, ttfb: null, duration: performance.now() - startedAtHighRes },
           framework: 'hono',
           runtime,
@@ -165,6 +193,7 @@ export function apiscopeHono(app: Hono, options: HonoAdapterOptions): { shutdown
   app.use('*', middleware)
 
   return {
+    enabled: true,
     async shutdown(): Promise<void> {
       let lastSend: Promise<void> = Promise.resolve()
       const originalSend = transport.sendBatch.bind(transport)

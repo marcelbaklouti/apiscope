@@ -11,6 +11,7 @@ export default defineConfig({
         resolve: {
           alias: [
             { find: /^hono$/, replacement: `${honoV4Root}/dist/index.js` },
+            { find: /^hono\/http-exception$/, replacement: `${honoV4Root}/dist/http-exception.js` },
             { find: /^hono\/(.*)$/, replacement: `${honoV4Root}/dist/helper/$1/index.js` }
           ]
         },

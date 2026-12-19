@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   SpanBuffer,
+  buildActualPath,
   buildCapturedPayload,
+  isAdapterEnabled,
+  resolveCollectorUrl,
   newSpanId,
   newTraceId,
   parseTraceparent,
@@ -30,43 +33,71 @@ export interface AdapterRuntimeOptions {
   collectorUrl?: string
   capture?: 'none' | 'headers' | 'full'
   additionalRedactedHeaders?: string[]
+  additionalRedactedQueryParams?: string[]
+  ingestToken?: string
+  enabled?: boolean
   transport?: CollectorTransport
 }
 
+export type AdapterOptions = Omit<AdapterRuntimeOptions, 'framework' | 'transport'> & {
+  runtime?: AdapterRuntime
+}
+
+interface ActivePipeline {
+  transport: CollectorTransport
+  buffer: SpanBuffer
+}
+
 export class AdapterRuntime {
-  private readonly transport: CollectorTransport
-  private readonly buffer: SpanBuffer
+  readonly enabled: boolean
+  private readonly pipeline: ActivePipeline | null
   private readonly storage = new AsyncLocalStorage<SpanContext>()
   private readonly capture: 'none' | 'headers' | 'full'
   private readonly additionalRedactedHeaders: string[]
+  private readonly additionalRedactedQueryParams: string[]
+  private started = false
 
   constructor(options: AdapterRuntimeOptions) {
+    this.enabled = isAdapterEnabled(options.enabled)
     this.capture = options.capture ?? 'headers'
     this.additionalRedactedHeaders = options.additionalRedactedHeaders ?? []
-    this.transport =
+    this.additionalRedactedQueryParams = options.additionalRedactedQueryParams ?? []
+    this.pipeline = this.enabled ? AdapterRuntime.createPipeline(options) : null
+  }
+
+  private static createPipeline(options: AdapterRuntimeOptions): ActivePipeline {
+    const transport =
       options.transport ??
       new CollectorTransport({
-        collectorUrl: options.collectorUrl ?? 'ws://127.0.0.1:4620',
-        app: { name: options.appName, framework: options.framework, runtime: 'node', pid: process.pid }
+        collectorUrl: resolveCollectorUrl(options.collectorUrl, 'ws'),
+        app: { name: options.appName, framework: options.framework, runtime: 'node', pid: process.pid },
+        ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken })
       })
-    this.buffer = new SpanBuffer({ onFlush: (batch) => this.transport.sendBatch(batch) })
+    const buffer = new SpanBuffer({ onFlush: (batch) => transport.sendBatch(batch) })
+    return { transport, buffer }
   }
 
   start(): void {
-    this.transport.start()
+    if (this.pipeline === null || this.started) return
+    this.started = true
+    this.pipeline.transport.start()
     instrumentDatabases(this)
   }
 
   setRoutes(routes: RouteRegistryEntry[]): void {
-    this.transport.setRoutes(routes)
+    this.pipeline?.transport.setRoutes(routes)
   }
 
   recordSpan(span: RequestSpan): void {
-    this.buffer.pushSpan(span)
+    this.pipeline?.buffer.pushSpan(span)
   }
 
   recordChildSpan(childSpan: ChildSpan): void {
-    this.buffer.pushChildSpan(childSpan)
+    this.pipeline?.buffer.pushChildSpan(childSpan)
+  }
+
+  capturePath(rawUrl: string): string {
+    return buildActualPath(rawUrl, this.additionalRedactedQueryParams)
   }
 
   newIds(): SpanContext {
@@ -112,7 +143,32 @@ export class AdapterRuntime {
   }
 
   async shutdown(): Promise<void> {
-    this.buffer.stop()
-    await this.transport.stop()
+    if (this.pipeline === null) return
+    this.pipeline.buffer.stop()
+    await this.pipeline.transport.stop()
   }
+}
+
+function definedEntries<T extends object>(source: T): Partial<T> {
+  const result: Partial<T> = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) (result as Record<string, unknown>)[key] = value
+  }
+  return result
+}
+
+export function createAdapterRuntime(framework: string, options: AdapterOptions): AdapterRuntime {
+  if (options.runtime !== undefined && options.enabled !== false) return options.runtime
+  return new AdapterRuntime({
+    ...definedEntries({
+      collectorUrl: options.collectorUrl,
+      capture: options.capture,
+      additionalRedactedHeaders: options.additionalRedactedHeaders,
+      additionalRedactedQueryParams: options.additionalRedactedQueryParams,
+      ingestToken: options.ingestToken,
+      enabled: options.enabled
+    }),
+    appName: options.appName,
+    framework
+  })
 }

@@ -57,7 +57,7 @@ describe('subscribeHttpServer', () => {
     await vi.waitFor(() => expect(spans).toHaveLength(1))
     const span = spans[0]!
     expect(span.routePattern).toBe('/api/slow/:id')
-    expect(span.actualPath).toBe('/api/slow/9')
+    expect(span.actualPath).toBe('/api/slow/9?verbose=1')
     expect(span.statusCode).toBe(200)
     expect(span.framework).toBe('next')
     expect(span.timing.duration).toBeGreaterThan(0)
@@ -74,6 +74,17 @@ describe('subscribeHttpServer', () => {
     await vi.waitFor(() => expect(spans).toHaveLength(1))
     expect(spans[0]?.routePattern).toBeNull()
     expect(spans[0]?.statusCode).toBe(404)
+    await runtime.shutdown()
+  })
+
+  it('redacts sensitive query parameter values in actualPath', async () => {
+    const { runtime, spans } = runtimeWithSink()
+    unsubscribe = subscribeHttpServer(runtime, () => ['/api/slow/:id'])
+    const baseUrl = await startServer()
+    await fetch(`${baseUrl}/api/slow/3?password=hunter2&view=full`)
+    await vi.waitFor(() => expect(spans).toHaveLength(1))
+    expect(spans[0]?.actualPath).toBe('/api/slow/3?password=[redacted]&view=full')
+    expect(spans[0]?.routePattern).toBe('/api/slow/:id')
     await runtime.shutdown()
   })
 })

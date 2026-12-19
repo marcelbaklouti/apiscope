@@ -1,12 +1,26 @@
-import type { Express, NextFunction, Request, RequestHandler, Response } from 'express'
-import { AdapterRuntime, subscribeUndici, type AdapterRuntimeOptions } from '@apiscope/adapter-node'
-import { BODY_CAPTURE_LIMIT_BYTES, newSpanId } from '@apiscope/core'
+import type { ErrorRequestHandler, Express, NextFunction, Request, RequestHandler, Response } from 'express'
+import { createAdapterRuntime, subscribeUndici, type AdapterOptions } from '@apiscope/adapter-node'
+import { BODY_CAPTURE_LIMIT_BYTES, errorForResponse, newSpanId, toSpanError, type SpanError } from '@apiscope/core'
 import { extractExpressRoutes } from './routes'
 
 export { extractExpressRoutes } from './routes'
 
-export type ExpressAdapterOptions = Omit<AdapterRuntimeOptions, 'framework' | 'transport'> & {
-  runtime?: AdapterRuntime
+export type ExpressAdapterOptions = AdapterOptions
+
+interface TrackedRequest {
+  error?: SpanError
+}
+
+const trackedRequests = new WeakMap<Request, TrackedRequest>()
+
+export function apiscopeErrorHandler(): ErrorRequestHandler {
+  return (error: unknown, request: Request, response: Response, next: NextFunction) => {
+    try {
+      const tracked = trackedRequests.get(request)
+      if (tracked !== undefined && tracked.error === undefined) tracked.error = toSpanError(error)
+    } catch {}
+    next(error)
+  }
 }
 
 function flattenHeaders(headers: Record<string, string | string[] | number | undefined>): Record<string, string> {
@@ -33,18 +47,13 @@ function createBoundedChunkBuffer(limitBytes: number): { push(chunk: Buffer): vo
   }
 }
 
+function passThrough(request: Request, response: Response, next: NextFunction): void {
+  next()
+}
+
 export function apiscopeExpress(options: ExpressAdapterOptions): RequestHandler {
-  const runtime =
-    options.runtime ??
-    new AdapterRuntime({
-      appName: options.appName,
-      framework: 'express',
-      ...(options.collectorUrl === undefined ? {} : { collectorUrl: options.collectorUrl }),
-      ...(options.capture === undefined ? {} : { capture: options.capture }),
-      ...(options.additionalRedactedHeaders === undefined
-        ? {}
-        : { additionalRedactedHeaders: options.additionalRedactedHeaders })
-    })
+  const runtime = createAdapterRuntime('express', options)
+  if (!runtime.enabled) return passThrough
   runtime.start()
   subscribeUndici(runtime)
   let registryPushed = false
@@ -57,6 +66,8 @@ export function apiscopeExpress(options: ExpressAdapterOptions): RequestHandler 
       }
       const spanContext = runtime.openSpanContext(request.headers)
       const context = { traceId: spanContext.traceId, spanId: newSpanId() }
+      const tracked: TrackedRequest = {}
+      trackedRequests.set(request, tracked)
       const startedAtWall = Date.now()
       const startedAt = performance.now()
       let ttfb: number | null = null
@@ -83,6 +94,8 @@ export function apiscopeExpress(options: ExpressAdapterOptions): RequestHandler 
       }
       response.on('finish', () => {
         try {
+          trackedRequests.delete(request)
+          const spanError = errorForResponse(response.statusCode, tracked.error)
           const routePath = (request as Request & { route?: { path: string } }).route?.path
           const routePattern = routePath === undefined ? null : `${request.baseUrl}${routePath}`.replace(/\/{2,}/g, '/')
           const requestPayload = runtime.capturePayload(
@@ -98,13 +111,14 @@ export function apiscopeExpress(options: ExpressAdapterOptions): RequestHandler 
             traceId: context.traceId,
             method: request.method,
             routePattern,
-            actualPath: request.originalUrl.split('?')[0] ?? request.originalUrl,
+            actualPath: runtime.capturePath(request.originalUrl),
             statusCode: response.statusCode,
             timing: { start: startedAtWall, ttfb, duration: performance.now() - startedAt },
             framework: 'express',
             runtime: 'node',
             ...(spanContext.parentSpanId === undefined ? {} : { parentSpanId: spanContext.parentSpanId }),
             ...(spanContext.loadRunId === undefined ? {} : { loadRunId: spanContext.loadRunId }),
+            ...(spanError === undefined ? {} : { error: spanError }),
             ...(requestPayload === undefined ? {} : { request: requestPayload }),
             ...(responsePayload === undefined ? {} : { response: responsePayload })
           })

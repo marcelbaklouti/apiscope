@@ -62,6 +62,23 @@ describe('subscribeUndici', () => {
     await runtime.shutdown()
   })
 
+  it('redacts sensitive query-string values in captured child span urls', async () => {
+    const { runtime, childSpans } = runtimeWithSink()
+    const unsubscribe = subscribeUndici(runtime)
+    const context = runtime.newIds()
+    await runtime.runWithSpan(context, async () => {
+      const response = await fetch(`${targetUrl}/ping?page=3&access_token=live-secret-value&API_KEY=other-secret`)
+      await response.text()
+    })
+    await vi.waitFor(() => expect(childSpans).toHaveLength(1))
+    const childSpan = childSpans[0]!
+    if (childSpan.kind !== 'fetch') throw new Error('expected a fetch child span')
+    expect(childSpan.url).toBe(`${targetUrl}/ping?page=3&access_token=[redacted]&API_KEY=[redacted]`)
+    expect(childSpan.url).not.toContain('secret')
+    unsubscribe()
+    await runtime.shutdown()
+  })
+
   it('ignores fetches outside a span context', async () => {
     const { runtime, childSpans } = runtimeWithSink()
     const unsubscribe = subscribeUndici(runtime)

@@ -15,6 +15,20 @@ export interface CollectorTransportOptions {
   collectorUrl: string
   app: AppMetadata
   reconnectDelayMs?: number
+  ingestToken?: string
+}
+
+function resolveIngestToken(explicitToken: string | undefined): string | null {
+  const candidate = explicitToken ?? readEnvironmentToken()
+  return candidate === undefined || candidate === '' ? null : candidate
+}
+
+function readEnvironmentToken(): string | undefined {
+  try {
+    return process.env['APISCOPE_INGEST_TOKEN']
+  } catch {
+    return undefined
+  }
 }
 
 async function handleProfileRequest(requestId: string, durationMs: number): Promise<string> {
@@ -48,9 +62,11 @@ export class CollectorTransport {
   private stopped = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private readonly reconnectDelayMs: number
+  private readonly ingestToken: string | null
 
   constructor(private readonly options: CollectorTransportOptions) {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1000
+    this.ingestToken = resolveIngestToken(options.ingestToken)
   }
 
   start(): void {
@@ -108,9 +124,29 @@ export class CollectorTransport {
     return base.endsWith('/ws/ingest') ? base : `${base}/ws/ingest`
   }
 
+  private scheduleReconnect(): void {
+    if (this.stopped) return
+    this.reconnectTimer = setTimeout(() => this.connect(), this.reconnectDelayMs)
+    this.reconnectTimer.unref?.()
+  }
+
+  private openSocket(): WebSocket | null {
+    try {
+      return this.ingestToken === null
+        ? new WebSocket(this.ingestUrl())
+        : new WebSocket(this.ingestUrl(), { headers: { authorization: `Bearer ${this.ingestToken}` } })
+    } catch {
+      return null
+    }
+  }
+
   private connect(): void {
-    const socket = new WebSocket(this.ingestUrl())
+    const socket = this.openSocket()
     this.socket = socket
+    if (socket === null) {
+      this.scheduleReconnect()
+      return
+    }
     socket.on('open', () => {
       this.sendRaw(
         encodeWireMessage({
@@ -130,10 +166,7 @@ export class CollectorTransport {
     socket.on('error', () => {})
     socket.on('close', () => {
       this.socket = null
-      if (!this.stopped) {
-        this.reconnectTimer = setTimeout(() => this.connect(), this.reconnectDelayMs)
-        this.reconnectTimer.unref?.()
-      }
+      this.scheduleReconnect()
     })
   }
 }

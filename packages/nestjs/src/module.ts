@@ -1,17 +1,17 @@
 import { Inject, Injectable, Module, Optional, type DynamicModule, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common'
 import { APP_INTERCEPTOR, ModulesContainer } from '@nestjs/core'
-import { AdapterRuntime, subscribeUndici } from '@apiscope/adapter-node'
+import { AdapterRuntime, createAdapterRuntime, subscribeUndici, type AdapterOptions } from '@apiscope/adapter-node'
+import { isAdapterEnabled } from '@apiscope/core'
 import { extractNestRoutes } from './registry'
 import { ApiscopeInterceptor, APISCOPE_RUNTIME } from './interceptor'
 
 export const APISCOPE_OPTIONS = Symbol('APISCOPE_OPTIONS')
 
-export interface NestAdapterOptions {
-  appName: string
-  collectorUrl?: string
-  capture?: 'none' | 'headers' | 'full'
-  additionalRedactedHeaders?: string[]
-  runtime?: AdapterRuntime
+export type NestAdapterOptions = AdapterOptions
+
+function isModuleEnabled(options: NestAdapterOptions): boolean {
+  if (options.enabled === false) return false
+  return options.runtime === undefined ? isAdapterEnabled(options.enabled) : options.runtime.enabled
 }
 
 @Injectable()
@@ -46,27 +46,16 @@ export class ApiscopeRegistryService implements OnApplicationBootstrap, OnApplic
 @Module({})
 export class ApiscopeModule {
   static forRoot(options: NestAdapterOptions): DynamicModule {
+    const sharedProviders = [
+      { provide: APISCOPE_OPTIONS, useValue: options },
+      { provide: APISCOPE_RUNTIME, useFactory: () => createAdapterRuntime('nestjs', options) }
+    ]
+    if (!isModuleEnabled(options)) {
+      return { module: ApiscopeModule, providers: sharedProviders, exports: [APISCOPE_RUNTIME] }
+    }
     return {
       module: ApiscopeModule,
-      providers: [
-        { provide: APISCOPE_OPTIONS, useValue: options },
-        {
-          provide: APISCOPE_RUNTIME,
-          useFactory: () =>
-            options.runtime ??
-            new AdapterRuntime({
-              appName: options.appName,
-              framework: 'nestjs',
-              ...(options.collectorUrl === undefined ? {} : { collectorUrl: options.collectorUrl }),
-              ...(options.capture === undefined ? {} : { capture: options.capture }),
-              ...(options.additionalRedactedHeaders === undefined
-                ? {}
-                : { additionalRedactedHeaders: options.additionalRedactedHeaders })
-            })
-        },
-        ApiscopeRegistryService,
-        { provide: APP_INTERCEPTOR, useClass: ApiscopeInterceptor }
-      ],
+      providers: [...sharedProviders, ApiscopeRegistryService, { provide: APP_INTERCEPTOR, useClass: ApiscopeInterceptor }],
       exports: [APISCOPE_RUNTIME]
     }
   }

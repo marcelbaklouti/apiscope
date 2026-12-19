@@ -1,5 +1,5 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { newSpanId, type ChildSpan } from '@apiscope/core'
+import { newSpanId, redactUrlQuery, type ChildSpan } from '@apiscope/core'
 import type { AdapterRuntime, SpanContext } from './runtime'
 
 interface UndiciRequest {
@@ -20,6 +20,7 @@ interface TrackedRequest {
 }
 
 export function subscribeUndici(runtime: AdapterRuntime): () => void {
+  if (!runtime.enabled) return () => {}
   const tracked = new WeakMap<object, TrackedRequest>()
 
   const finish = (request: object, error?: Error) => {
@@ -48,7 +49,7 @@ export function subscribeUndici(runtime: AdapterRuntime): () => void {
       tracked.set(request, {
         context,
         childSpanId: newSpanId(),
-        url: `${String(request.origin)}${request.path}`,
+        url: redactUrlQuery(`${String(request.origin)}${request.path}`),
         method: request.method,
         startedAt: Date.now(),
         startedAtHighRes: performance.now(),

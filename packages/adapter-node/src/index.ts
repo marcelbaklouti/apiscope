@@ -1,6 +1,6 @@
 export { CollectorTransport } from './transport'
 export type { CollectorTransportOptions } from './transport'
-export { AdapterRuntime } from './runtime'
-export type { AdapterRuntimeOptions, SpanContext } from './runtime'
+export { AdapterRuntime, createAdapterRuntime } from './runtime'
+export type { AdapterOptions, AdapterRuntimeOptions, SpanContext } from './runtime'
 export { subscribeUndici } from './undici'
 export { instrumentDatabases } from './db/index'

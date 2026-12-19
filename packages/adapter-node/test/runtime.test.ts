@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { RequestSpan, SpanBatchPayload } from '@apiscope/core'
 import { AdapterRuntime } from '../src/runtime'
 import type { CollectorTransport } from '../src/transport'
+import { WebSocketServer } from 'ws'
 
 function fakeTransport() {
   const batches: SpanBatchPayload[] = []
@@ -77,5 +78,25 @@ describe('AdapterRuntime', () => {
     await none.shutdown()
     await headersOnly.shutdown()
     await full.shutdown()
+  })
+
+  it('forwards the ingest token to the collector transport it creates', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('no address')
+    const authorization = new Promise<string | undefined>((resolve) => {
+      server.on('connection', (socket, request) => resolve(request.headers.authorization))
+    })
+    const runtime = new AdapterRuntime({
+      appName: 'demo',
+      framework: 'express',
+      collectorUrl: `ws://127.0.0.1:${address.port}`,
+      ingestToken: 'runtime-token'
+    })
+    runtime.start()
+    expect(await authorization).toBe('Bearer runtime-token')
+    await runtime.shutdown()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   })
 })
