@@ -16,6 +16,23 @@ export interface CollectorTransportOptions {
   app: AppMetadata
   reconnectDelayMs?: number
   ingestToken?: string
+  maxQueuedSpans?: number
+}
+
+export const DEFAULT_MAX_QUEUED_SPANS = 1000
+
+interface QueuedBatch {
+  batch: SpanBatchPayload
+  spanCount: number
+}
+
+function resolveMaxQueuedSpans(requested: number | undefined): number {
+  if (requested === undefined || !Number.isFinite(requested)) return DEFAULT_MAX_QUEUED_SPANS
+  return Math.max(0, Math.floor(requested))
+}
+
+function countSpans(batch: SpanBatchPayload): number {
+  return batch.spans.length + batch.childSpans.length
 }
 
 function resolveIngestToken(explicitToken: string | undefined): string | null {
@@ -58,15 +75,28 @@ async function handleProfileRequest(requestId: string, durationMs: number): Prom
 export class CollectorTransport {
   private socket: WebSocket | null = null
   private routes: RouteRegistryEntry[] = []
-  private discardedWhileDisconnected = 0
+  private readonly queuedBatches: QueuedBatch[] = []
+  private queuedSpans = 0
+  private droppedWhileQueued = 0
+  private handshakeSent = false
   private stopped = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private readonly reconnectDelayMs: number
   private readonly ingestToken: string | null
+  private readonly maxQueuedSpans: number
 
   constructor(private readonly options: CollectorTransportOptions) {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1000
     this.ingestToken = resolveIngestToken(options.ingestToken)
+    this.maxQueuedSpans = resolveMaxQueuedSpans(options.maxQueuedSpans)
+  }
+
+  get isConnected(): boolean {
+    return this.isOpen() && this.handshakeSent
+  }
+
+  get queuedSpanCount(): number {
+    return this.queuedSpans
   }
 
   start(): void {
@@ -80,21 +110,15 @@ export class CollectorTransport {
   }
 
   sendBatch(batch: SpanBatchPayload): void {
-    if (!this.isOpen()) {
-      this.discardedWhileDisconnected += batch.spans.length + batch.childSpans.length + batch.droppedCount
+    try {
+      if (this.isConnected) {
+        this.flushQueuedBatches()
+        if (this.queuedBatches.length === 0 && this.deliver(batch)) return
+      }
+      this.enqueue(batch)
+    } catch {
       return
     }
-    const droppedCount = batch.droppedCount + this.discardedWhileDisconnected
-    this.discardedWhileDisconnected = 0
-    this.sendRaw(
-      encodeWireMessage({
-        type: 'span-batch',
-        protocolVersion: PROTOCOL_VERSION,
-        spans: batch.spans,
-        childSpans: batch.childSpans,
-        droppedCount
-      })
-    )
   }
 
   stop(): Promise<void> {
@@ -115,8 +139,62 @@ export class CollectorTransport {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN
   }
 
-  private sendRaw(payload: string): void {
-    if (this.isOpen()) this.socket?.send(payload)
+  private sendRaw(payload: string): boolean {
+    const socket = this.socket
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return false
+    try {
+      socket.send(payload)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private enqueue(batch: SpanBatchPayload): void {
+    const spanCount = countSpans(batch)
+    if (spanCount === 0) {
+      this.droppedWhileQueued += batch.droppedCount
+      return
+    }
+    this.queuedBatches.push({ batch, spanCount })
+    this.queuedSpans += spanCount
+    this.dropOldestOverBound()
+  }
+
+  private dropOldestOverBound(): void {
+    while (this.queuedSpans > this.maxQueuedSpans) {
+      const oldest = this.queuedBatches.shift()
+      if (oldest === undefined) return
+      this.queuedSpans -= oldest.spanCount
+      this.droppedWhileQueued += oldest.spanCount + oldest.batch.droppedCount
+    }
+  }
+
+  private deliver(batch: SpanBatchPayload): boolean {
+    const delivered = this.sendRaw(
+      encodeWireMessage({
+        type: 'span-batch',
+        protocolVersion: PROTOCOL_VERSION,
+        spans: batch.spans,
+        childSpans: batch.childSpans,
+        droppedCount: batch.droppedCount + this.droppedWhileQueued
+      })
+    )
+    if (delivered) this.droppedWhileQueued = 0
+    return delivered
+  }
+
+  private flushQueuedBatches(): void {
+    for (let next = this.queuedBatches[0]; next !== undefined; next = this.queuedBatches[0]) {
+      if (!this.deliver(next.batch)) return
+      this.queuedBatches.shift()
+      this.queuedSpans -= next.spanCount
+    }
+  }
+
+  private flushAfterHandshake(): void {
+    this.flushQueuedBatches()
+    if (this.queuedBatches.length === 0 && this.droppedWhileQueued > 0) this.deliver({ spans: [], childSpans: [], droppedCount: 0 })
   }
 
   private ingestUrl(): string {
@@ -141,6 +219,7 @@ export class CollectorTransport {
   }
 
   private connect(): void {
+    this.handshakeSent = false
     const socket = this.openSocket()
     this.socket = socket
     if (socket === null) {
@@ -148,7 +227,7 @@ export class CollectorTransport {
       return
     }
     socket.on('open', () => {
-      this.sendRaw(
+      this.handshakeSent = this.sendRaw(
         encodeWireMessage({
           type: 'handshake',
           protocolVersion: PROTOCOL_VERSION,
@@ -156,6 +235,7 @@ export class CollectorTransport {
           routes: this.routes
         })
       )
+      if (this.handshakeSent) this.flushAfterHandshake()
     })
     socket.on('message', (data) => {
       const decoded = decodeWireMessage(String(data))
@@ -165,6 +245,7 @@ export class CollectorTransport {
     })
     socket.on('error', () => {})
     socket.on('close', () => {
+      this.handshakeSent = false
       this.socket = null
       this.scheduleReconnect()
     })
