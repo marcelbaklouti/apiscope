@@ -1,5 +1,16 @@
 # @apiscope/adapter-node
 
+## 0.2.0
+
+### Minor Changes
+
+- 3ed48db: apiscope 0.2.0: redesigned dashboard with a live latency scope and five task areas (Now, Requests, Routes, Load, System), request replay, copy as cURL/fetch, server-side search, stack traces with editor links, honest load-test error semantics with expectStatus and per-target budgets, end-to-end CI with ci.webServer and Markdown summaries, HAR import and export, MCP parity, 25 security fixes and large performance gains. Breaking changes and upgrade steps: docs/releases/0.2.0.md
+
+### Patch Changes
+
+- Updated dependencies [3ed48db]
+  - @apiscope/core@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes
