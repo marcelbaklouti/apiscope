@@ -32,6 +32,8 @@ One-command self-host: `docker compose up` starts the collector, ClickHouse, and
 
    Use one value for `CLICKHOUSE_PASSWORD`, another for `APISCOPE_INGEST_TOKEN_WEB`, and another for `APISCOPE_SESSION_SECRET`.
 
+   `docker compose` refuses to start while any of these is empty, and the collector refuses a session secret shorter than 32 bytes or one that looks like a placeholder.
+
 4. Start the stack:
 
    ```bash

@@ -5,7 +5,7 @@ services:
     image: clickhouse/clickhouse-server:24.8
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env, generate it with openssl rand -hex 32}
     volumes:
       - clickhouse-data:/var/lib/clickhouse
     healthcheck:
@@ -33,12 +33,20 @@ services:
     environment:
       APISCOPE_CLICKHOUSE_URL: http://clickhouse:8123
       APISCOPE_CLICKHOUSE_USER: ${CLICKHOUSE_USER}
-      APISCOPE_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      APISCOPE_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env, generate it with openssl rand -hex 32}
       APISCOPE_VALKEY_URL: valkey://valkey:6379
-      APISCOPE_SESSION_SECRET: ${APISCOPE_SESSION_SECRET}
+      APISCOPE_SESSION_SECRET: ${APISCOPE_SESSION_SECRET:?set APISCOPE_SESSION_SECRET in .env to at least 32 random bytes, generate it with openssl rand -hex 32}
       APISCOPE_DASHBOARD_USER: ${APISCOPE_DASHBOARD_USER}
-      APISCOPE_DASHBOARD_PASSWORD_HASH: ${APISCOPE_DASHBOARD_PASSWORD_HASH}
-      APISCOPE_INGEST_TOKEN_WEB: ${APISCOPE_INGEST_TOKEN_WEB}
+      APISCOPE_DASHBOARD_PASSWORD_HASH: ${APISCOPE_DASHBOARD_PASSWORD_HASH:?set APISCOPE_DASHBOARD_PASSWORD_HASH in .env to an argon2id hash, see README.md}
+      APISCOPE_INGEST_TOKEN_WEB: ${APISCOPE_INGEST_TOKEN_WEB:?set APISCOPE_INGEST_TOKEN_WEB in .env, generate it with openssl rand -hex 32}
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./apiscope.config.ts:/app/apiscope.config.ts:ro
     command: ["/app/dist/cli.js", "serve", "--config", "/app/apiscope.config.ts"]
