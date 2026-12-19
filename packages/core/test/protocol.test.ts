@@ -1,6 +1,6 @@
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { PROTOCOL_VERSION } from '../src/index'
+import { FLAMEGRAPH_MAX_DEPTH, FLAMEGRAPH_MAX_NODES, PROTOCOL_VERSION } from '../src/index'
 import { decodeWireMessage, encodeWireMessage } from '../src/protocol'
 import type { HandshakeMessage, ProfileRequestMessage, ProfileResultMessage, SpanBatchMessage, WireMessage } from '../src/protocol'
 import type { FlameNode, RequestSpan } from '../src/types'
@@ -12,6 +12,12 @@ const flamegraph: FlameNode = {
   line: 0,
   value: 1200,
   children: [{ name: 'busy', file: 'file:///app.js', line: 4, value: 1200, children: [] }]
+}
+
+function profileResultWithNestedFlamegraph(depth: number): string {
+  const opening = '{"name":"f","file":"","line":0,"value":1,"children":['.repeat(depth)
+  const closing = ']}'.repeat(depth)
+  return `{"type":"profile-result","protocolVersion":${PROTOCOL_VERSION},"requestId":"deep","ok":true,"flamegraph":${opening}${closing}}`
 }
 
 const profileRequest: ProfileRequestMessage = {
@@ -90,6 +96,83 @@ describe('encodeWireMessage and decodeWireMessage', () => {
     expect(decoded).toEqual({
       ok: false,
       error: { kind: 'invalid-shape', issues: [{ path: 'flamegraph.value', expected: 'number' }] }
+    })
+  })
+
+  it('accepts a flamegraph at exactly the maximum depth', () => {
+    const decoded = decodeWireMessage(profileResultWithNestedFlamegraph(FLAMEGRAPH_MAX_DEPTH))
+    expect(decoded.ok).toBe(true)
+  })
+
+  it('rejects a flamegraph nested beyond the maximum depth without overflowing the stack', () => {
+    const decoded = decodeWireMessage(profileResultWithNestedFlamegraph(20000))
+    expect(decoded.ok).toBe(false)
+    if (decoded.ok || decoded.error.kind !== 'invalid-shape') throw new Error('expected invalid-shape')
+    expect(decoded.error.issues).toHaveLength(1)
+    expect(decoded.error.issues[0]?.expected).toBe(`flamegraph depth <= ${FLAMEGRAPH_MAX_DEPTH}`)
+    expect(decoded.error.issues[0]?.path.startsWith('flamegraph.children[0]')).toBe(true)
+  })
+
+  it('rejects a flamegraph one level deeper than the maximum depth', () => {
+    const decoded = decodeWireMessage(profileResultWithNestedFlamegraph(FLAMEGRAPH_MAX_DEPTH + 1))
+    expect(decoded.ok).toBe(false)
+  })
+
+  it('rejects a flamegraph with more nodes than the maximum node count', () => {
+    const leaf = '{"name":"f","file":"","line":0,"value":1,"children":[]}'
+    const wideChildren = new Array(FLAMEGRAPH_MAX_NODES).fill(leaf).join(',')
+    const raw = `{"type":"profile-result","protocolVersion":${PROTOCOL_VERSION},"requestId":"wide","ok":true,"flamegraph":{"name":"(program)","file":"","line":0,"value":1,"children":[${wideChildren}]}}`
+    const decoded = decodeWireMessage(raw)
+    expect(decoded).toEqual({
+      ok: false,
+      error: { kind: 'invalid-shape', issues: [{ path: 'flamegraph', expected: `flamegraph node count <= ${FLAMEGRAPH_MAX_NODES}` }] }
+    })
+  })
+
+  it('reports nested flamegraph issues with their full path', () => {
+    const decoded = decodeWireMessage(
+      JSON.stringify({
+        type: 'profile-result',
+        protocolVersion: PROTOCOL_VERSION,
+        requestId: 'req-4',
+        ok: true,
+        flamegraph: {
+          name: '(program)',
+          file: '',
+          line: 0,
+          value: 2,
+          children: [
+            { name: 'a', file: '', line: 1, value: 1, children: [] },
+            { name: 'b', file: 7, line: 2, value: 1, children: [{ name: 'c', file: '', line: 3, value: 1 }] }
+          ]
+        }
+      })
+    )
+    expect(decoded).toEqual({
+      ok: false,
+      error: {
+        kind: 'invalid-shape',
+        issues: [
+          { path: 'flamegraph.children[1].file', expected: 'string' },
+          { path: 'flamegraph.children[1].children[0].children', expected: 'array' }
+        ]
+      }
+    })
+  })
+
+  it('reports a non-object flamegraph child at its path', () => {
+    const decoded = decodeWireMessage(
+      JSON.stringify({
+        type: 'profile-result',
+        protocolVersion: PROTOCOL_VERSION,
+        requestId: 'req-5',
+        ok: true,
+        flamegraph: { name: '(program)', file: '', line: 0, value: 1, children: [5] }
+      })
+    )
+    expect(decoded).toEqual({
+      ok: false,
+      error: { kind: 'invalid-shape', issues: [{ path: 'flamegraph.children[0]', expected: 'object' }] }
     })
   })
 

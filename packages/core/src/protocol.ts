@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION } from './constants'
+import { FLAMEGRAPH_MAX_DEPTH, FLAMEGRAPH_MAX_NODES, PROTOCOL_VERSION } from './constants'
 import type { ChildSpan, FlameNode, RequestSpan, RouteRegistryEntry, Runtime } from './types'
 import {
   validateChildSpan,
@@ -117,14 +117,62 @@ function validateSpanBatch(value: Record<string, unknown>): ValidationIssue[] {
   return issues
 }
 
-function validateFlameNode(value: unknown): ValidationIssue[] {
-  if (!isRecord(value)) return [{ path: '', expected: 'object' }]
+interface PendingFlameNode {
+  value: unknown
+  depth: number
+  parent: PendingFlameNode | null
+  childIndex: number
+}
+
+function flameNodePath(node: PendingFlameNode): string {
+  const segments: string[] = []
+  let current: PendingFlameNode | null = node
+  while (current !== null && current.parent !== null) {
+    segments.push(`children[${current.childIndex}]`)
+    current = current.parent
+  }
+  return segments.reverse().join('.')
+}
+
+function joinPath(base: string, field: string): string {
+  if (field === '') return base
+  return base === '' ? field : `${base}.${field}`
+}
+
+function validateFlameNode(root: unknown): ValidationIssue[] {
   const issues: ValidationIssue[] = []
-  if (typeof value['name'] !== 'string') issues.push({ path: 'name', expected: 'string' })
-  if (typeof value['file'] !== 'string') issues.push({ path: 'file', expected: 'string' })
-  if (typeof value['line'] !== 'number') issues.push({ path: 'line', expected: 'number' })
-  if (typeof value['value'] !== 'number') issues.push({ path: 'value', expected: 'number' })
-  issues.push(...validateEntries(value['children'], 'children', validateFlameNode))
+  const pending: PendingFlameNode[] = [{ value: root, depth: 1, parent: null, childIndex: 0 }]
+  let visitedNodeCount = 0
+  while (pending.length > 0) {
+    const current = pending.pop()!
+    visitedNodeCount += 1
+    if (current.depth > FLAMEGRAPH_MAX_DEPTH) {
+      return [{ path: flameNodePath(current), expected: `flamegraph depth <= ${FLAMEGRAPH_MAX_DEPTH}` }]
+    }
+    const node = current.value
+    const reportIssue = (field: string, expected: string) => {
+      issues.push({ path: joinPath(flameNodePath(current), field), expected })
+    }
+    if (!isRecord(node)) {
+      reportIssue('', 'object')
+      continue
+    }
+    if (typeof node['name'] !== 'string') reportIssue('name', 'string')
+    if (typeof node['file'] !== 'string') reportIssue('file', 'string')
+    if (typeof node['line'] !== 'number') reportIssue('line', 'number')
+    if (typeof node['value'] !== 'number') reportIssue('value', 'number')
+    const children = node['children']
+    if (!Array.isArray(children)) {
+      reportIssue('children', 'array')
+      continue
+    }
+    if (visitedNodeCount + pending.length + children.length > FLAMEGRAPH_MAX_NODES) {
+      return [{ path: '', expected: `flamegraph node count <= ${FLAMEGRAPH_MAX_NODES}` }]
+    }
+    for (let childIndex = children.length - 1; childIndex >= 0; childIndex--) {
+      pending.push({ value: children[childIndex], depth: current.depth + 1, parent: current, childIndex })
+    }
+  }
   return issues
 }
 

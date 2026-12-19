@@ -8,6 +8,7 @@ export interface SpanTiming {
 
 export interface SpanError {
   message: string
+  name?: string
   digest?: string
   stack?: string
 }

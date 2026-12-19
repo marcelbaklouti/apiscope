@@ -7,6 +7,20 @@ describe('w3c-compatible ids', () => {
     expect(newSpanId()).toMatch(/^[0-9a-f]{16}$/)
   })
 
+  it('generates unique, never all-zero ids across many calls', () => {
+    const traceIds = new Set<string>()
+    const spanIds = new Set<string>()
+    for (let index = 0; index < 10_000; index++) {
+      traceIds.add(newTraceId())
+      spanIds.add(newSpanId())
+    }
+    expect(traceIds.size).toBe(10_000)
+    expect(spanIds.size).toBe(10_000)
+    expect(traceIds.has('0'.repeat(32))).toBe(false)
+    expect(spanIds.has('0'.repeat(16))).toBe(false)
+    for (const spanId of spanIds) expect(spanId).toMatch(/^[0-9a-f]{16}$/)
+  })
+
   it('normalizer passes through valid ids', () => {
     const trace = newTraceId()
     const span = newSpanId()

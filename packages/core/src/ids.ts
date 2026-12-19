@@ -75,9 +75,25 @@ function sha256Hex(input: string): string {
   return hash.map((word) => word.toString(16).padStart(8, '0')).join('')
 }
 
+const RANDOM_POOL_BYTES = 4096
+const hexByByte = Array.from({ length: 256 }, (unused, byte) => byte.toString(16).padStart(2, '0'))
+const randomPool = new Uint8Array(RANDOM_POOL_BYTES)
+let randomPoolOffset = RANDOM_POOL_BYTES
+
 function randomHex(byteLength: number): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(byteLength))
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  if (randomPoolOffset + byteLength > RANDOM_POOL_BYTES) {
+    globalThis.crypto.getRandomValues(randomPool)
+    randomPoolOffset = 0
+  }
+  let hex = ''
+  let allZero = true
+  for (let index = randomPoolOffset; index < randomPoolOffset + byteLength; index++) {
+    const byte = randomPool[index]!
+    if (byte !== 0) allZero = false
+    hex += hexByByte[byte]
+  }
+  randomPoolOffset += byteLength
+  return allZero ? randomHex(byteLength) : hex
 }
 
 export function newTraceId(): string {

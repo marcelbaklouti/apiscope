@@ -113,3 +113,19 @@ describe('validateRouteRegistryEntry', () => {
     expect(validateRouteRegistryEntry({ method: 'GET' })).toContainEqual({ path: 'pattern', expected: 'string' })
   })
 })
+
+describe('validateRequestSpan error fields', () => {
+  it('accepts an error carrying name and stack', () => {
+    const span: RequestSpan = {
+      ...validRequestSpan,
+      error: { message: 'boom', name: 'TypeError', stack: 'TypeError: boom\n    at x (y.ts:1:1)' }
+    }
+    expect(validateRequestSpan(span)).toEqual([])
+  })
+
+  it('rejects a non-string error name', () => {
+    expect(validateRequestSpan({ ...validRequestSpan, error: { message: 'boom', name: 7 } })).toEqual([
+      { path: 'error.name', expected: 'string' }
+    ])
+  })
+})

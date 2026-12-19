@@ -47,6 +47,7 @@ function validateError(value: unknown, path: string): ValidationIssue[] {
   if (!isRecord(value)) return [{ path, expected: 'object' }]
   const issues: ValidationIssue[] = []
   requireString(issues, value, 'message', path)
+  optionalString(issues, value, 'name', path)
   optionalString(issues, value, 'digest', path)
   optionalString(issues, value, 'stack', path)
   return issues
