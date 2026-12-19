@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { alreadyInstrumented, detectFramework } from '../src/onboarding'
+import { alreadyInstrumented, detectFramework, installCommand } from '../src/onboarding'
 
 function makeTempProjectDir(): string {
   return mkdtempSync(join(tmpdir(), 'apiscope-onboarding-test-'))
@@ -34,7 +34,6 @@ describe('detectFramework', () => {
     expect(detectFramework(dir)).toEqual({
       name: 'Next.js',
       adapterPackage: '@apiscope/next',
-      install: 'npm i -D @apiscope/next',
       snippet: expect.stringContaining('withApiscope')
     })
   })
@@ -45,7 +44,7 @@ describe('detectFramework', () => {
     const hint = detectFramework(dir)
     expect(hint?.name).toBe('NestJS')
     expect(hint?.adapterPackage).toBe('@apiscope/nestjs')
-    expect(hint?.install).toBe('npm i -D @apiscope/nestjs')
+    expect(hint?.adapterPackage).toBe('@apiscope/nestjs')
     expect(hint?.snippet).toContain('ApiscopeModule')
   })
 
@@ -55,7 +54,7 @@ describe('detectFramework', () => {
     const hint = detectFramework(dir)
     expect(hint?.name).toBe('Fastify')
     expect(hint?.adapterPackage).toBe('@apiscope/fastify')
-    expect(hint?.install).toBe('npm i -D @apiscope/fastify')
+    expect(hint?.adapterPackage).toBe('@apiscope/fastify')
     expect(hint?.snippet).toContain('apiscopeFastify')
   })
 
@@ -65,8 +64,9 @@ describe('detectFramework', () => {
     const hint = detectFramework(dir)
     expect(hint?.name).toBe('Express')
     expect(hint?.adapterPackage).toBe('@apiscope/express')
-    expect(hint?.install).toBe('npm i -D @apiscope/express')
+    expect(hint?.adapterPackage).toBe('@apiscope/express')
     expect(hint?.snippet).toContain('apiscopeExpress')
+    expect(hint?.snippet).toContain('app.use(apiscopeErrorHandler())')
   })
 
   it('detects Hono from dependencies', () => {
@@ -75,7 +75,7 @@ describe('detectFramework', () => {
     const hint = detectFramework(dir)
     expect(hint?.name).toBe('Hono')
     expect(hint?.adapterPackage).toBe('@apiscope/hono')
-    expect(hint?.install).toBe('npm i -D @apiscope/hono')
+    expect(hint?.adapterPackage).toBe('@apiscope/hono')
     expect(hint?.snippet).toContain('apiscopeHono')
   })
 
@@ -145,7 +145,57 @@ describe('alreadyInstrumented', () => {
 
   it('returns false when package.json is missing', () => {
     const dir = tempDir()
-    const hint = { name: 'Express', adapterPackage: '@apiscope/express', install: 'npm i -D @apiscope/express', snippet: '' }
+    const hint = { name: 'Express', adapterPackage: '@apiscope/express', snippet: '' }
     expect(alreadyInstrumented(dir, hint)).toBe(false)
+  })
+})
+
+describe('installCommand', () => {
+  const dirs: string[] = []
+
+  afterEach(() => {
+    while (dirs.length > 0) {
+      const dir = dirs.pop()
+      if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  function tempDir(): string {
+    const dir = makeTempProjectDir()
+    dirs.push(dir)
+    return dir
+  }
+
+  it('uses the package manager that owns the lockfile', () => {
+    const cases: Array<[string, string]> = [
+      ['pnpm-lock.yaml', 'pnpm add @apiscope/express'],
+      ['yarn.lock', 'yarn add @apiscope/express'],
+      ['bun.lock', 'bun add @apiscope/express'],
+      ['package-lock.json', 'npm install @apiscope/express']
+    ]
+    for (const [lockfile, expected] of cases) {
+      const dir = tempDir()
+      writePackageJson(dir, {})
+      writeFileSync(join(dir, lockfile), '')
+      expect(installCommand(dir, '@apiscope/express')).toBe(expected)
+    }
+  })
+
+  it('honours the packageManager field and finds a lockfile in a parent workspace', () => {
+    const fromField = tempDir()
+    writePackageJson(fromField, { packageManager: 'pnpm@12.30.1' })
+    expect(installCommand(fromField, '@apiscope/next')).toBe('pnpm add @apiscope/next')
+    const workspaceRoot = tempDir()
+    writeFileSync(join(workspaceRoot, 'yarn.lock'), '')
+    const packageDir = join(workspaceRoot, 'apps', 'web')
+    mkdirSync(packageDir, { recursive: true })
+    writePackageJson(packageDir, {})
+    expect(installCommand(packageDir, '@apiscope/next')).toBe('yarn add @apiscope/next')
+  })
+
+  it('falls back to npm', () => {
+    const dir = tempDir()
+    writePackageJson(dir, {})
+    expect(installCommand(dir, '@apiscope/hono')).toBe('npm install @apiscope/hono')
   })
 })

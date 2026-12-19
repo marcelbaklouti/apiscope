@@ -17,6 +17,31 @@ function samples(latencies: number[], targetIndex: number, statusCode = 200): Sa
 }
 
 describe('RunAggregator', () => {
+  it('counts statuses outside the expected set as errors and keeps the breakdown', () => {
+    const expectingScenario: LoadScenario = {
+      ...scenario,
+      targets: [{ method: 'GET', path: '/a' }, { method: 'GET', path: '/missing', expectStatus: [404, '2xx'] }]
+    }
+    const aggregator = new RunAggregator(expectingScenario, 'run2run2run2run2')
+    aggregator.addSamples(samples([10, 10], 0, 200))
+    aggregator.addSamples(samples([10], 0, 401))
+    aggregator.addSamples(samples([10], 0, 302))
+    aggregator.addSamples(samples([10, 10], 1, 404))
+    aggregator.addSamples(samples([10], 1, 204))
+    aggregator.addSamples(samples([10], 1, 500))
+    aggregator.addSamples([{ latencyMs: 5, statusCode: 0, targetIndex: 1, errorMessage: 'ECONNRESET' }])
+    const result = aggregator.finish({ aborted: false, degraded: false, durationMs: 1000 })
+    expect(result.unexpectedStatusCount).toBe(2)
+    expect(result.transportErrorCount).toBe(1)
+    expect(result.errorCount).toBe(3)
+    expect(result.errorRate).toBeCloseTo(3 / 9)
+    expect(result.perTarget[0]).toEqual(expect.objectContaining({ count: 4, errorCount: 1, errorRate: 0.25 }))
+    expect(result.perTarget[1]).toEqual(expect.objectContaining({ count: 5, errorCount: 2, errorRate: 0.4 }))
+    expect(result.perTarget[1]?.p50).toBeGreaterThan(0)
+    expect(result.perTarget[1]?.p99).toBeGreaterThan(0)
+  })
+
+
   it('aggregates latency percentiles, statuses and per-target breakdowns', () => {
     const aggregator = new RunAggregator(scenario, 'run1run1run1run1')
     aggregator.addSamples(samples([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 0))

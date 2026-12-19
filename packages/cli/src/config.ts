@@ -2,6 +2,7 @@ import { createJiti } from 'jiti'
 import { z } from 'zod'
 import type { StorageConfig } from '@apiscope/collector'
 import type { LoadAssertions, LoadScenario } from '@apiscope/load'
+import { dashboardAuthSchema, type DashboardAuthProductionConfig } from './dashboard-auth-config'
 
 const targetSchema = z.object({
   method: z.string(),
@@ -9,7 +10,11 @@ const targetSchema = z.object({
   headers: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
   weight: z.number().positive().optional(),
-  label: z.string().optional()
+  label: z.string().optional(),
+  expectStatus: z
+    .array(z.union([z.number().int().min(100).max(599), z.enum(['1xx', '2xx', '3xx', '4xx', '5xx'])]))
+    .min(1)
+    .optional()
 })
 
 const modelSchema = z.discriminatedUnion('kind', [
@@ -40,7 +45,18 @@ const assertionsSchema = z.object({
   p95MaxMs: z.number().positive().optional(),
   p99MaxMs: z.number().positive().optional(),
   errorRateMax: z.number().min(0).max(1).optional(),
-  achievedRpsMin: z.number().positive().optional()
+  achievedRpsMin: z.number().positive().optional(),
+  targets: z
+    .record(
+      z.string().min(1),
+      z.object({
+        p50MaxMs: z.number().positive().optional(),
+        p95MaxMs: z.number().positive().optional(),
+        p99MaxMs: z.number().positive().optional(),
+        errorRateMax: z.number().min(0).max(1).optional()
+      })
+    )
+    .optional()
 })
 
 const storageSchema = z.discriminatedUnion('driver', [
@@ -54,7 +70,10 @@ const storageSchema = z.discriminatedUnion('driver', [
     url: z.string(),
     username: z.string().optional(),
     password: z.string().optional(),
-    database: z.string().optional(),
+    database: z
+      .string()
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'must be a plain identifier: letters, digits and underscores, not starting with a digit')
+      .optional(),
     retentionDays: z.number().int().positive().optional()
   })
 ])
@@ -67,25 +86,7 @@ const productionSchema = z
         z.object({ mode: z.literal('token'), tokens: z.array(z.object({ appName: z.string(), token: z.string() })) })
       ])
       .optional(),
-    dashboardAuth: z
-      .discriminatedUnion('mode', [
-        z.object({ mode: z.literal('none') }),
-        z.object({
-          mode: z.literal('password'),
-          sessionSecret: z.string(),
-          users: z.array(z.object({ username: z.string(), passwordHash: z.string(), displayName: z.string().optional() }))
-        }),
-        z.object({
-          mode: z.literal('oidc'),
-          sessionSecret: z.string(),
-          issuer: z.string(),
-          clientId: z.string(),
-          clientSecret: z.string(),
-          redirectUri: z.string()
-        }),
-        z.object({ mode: z.literal('proxy'), userHeader: z.string(), nameHeader: z.string().optional() })
-      ])
-      .optional(),
+    dashboardAuth: dashboardAuthSchema.optional(),
     tls: z.object({ key: z.string(), cert: z.string(), ca: z.string().optional(), requestCert: z.boolean().optional() }).optional(),
     allowInsecure: z.boolean().optional(),
     liveTransport: z
@@ -110,7 +111,13 @@ const otlpSchema = z
       .object({
         endpoint: z.string(),
         protocol: z.enum(['http/json', 'http/protobuf', 'grpc']),
-        headers: z.record(z.string(), z.string()).optional()
+        headers: z.record(z.string(), z.string()).optional(),
+        tls: z
+          .object({ ca: z.string().optional(), cert: z.string().optional(), key: z.string().optional() })
+          .refine((tls) => (tls.cert === undefined) === (tls.key === undefined), {
+            message: 'cert and key must be configured together'
+          })
+          .optional()
       })
       .optional(),
     ingest: z
@@ -154,7 +161,20 @@ const configSchema = z.object({
       port: z.number().int().positive().optional(),
       dbPath: z.string().optional(),
       retentionRows: z.number().int().positive().optional(),
-      storage: storageSchema.optional()
+      storage: storageSchema.optional(),
+      allowedHosts: z.array(z.string().min(1)).optional(),
+      maxBodyBytes: z.number().int().positive().optional(),
+      load: z
+        .object({
+          allowRemoteHosts: z.array(z.string().min(1)).optional(),
+          maxWorkers: z.number().int().positive().optional(),
+          maxRps: z.number().positive().optional(),
+          maxConcurrency: z.number().int().positive().optional(),
+          maxDurationMs: z.number().positive().optional(),
+          maxTargets: z.number().int().positive().optional()
+        })
+        .strict()
+        .optional()
     })
     .optional(),
   ci: z
@@ -174,6 +194,17 @@ const configSchema = z.object({
         })
         .optional(),
       failOnRouteDrift: z.boolean().optional(),
+      failOnInsights: z.enum(['critical', 'warning']).optional(),
+      collectorPort: z.number().int().nonnegative().optional(),
+      adapterTimeoutMs: z.number().nonnegative().optional(),
+      webServer: z
+        .object({
+          command: z.string().min(1),
+          cwd: z.string().optional(),
+          env: z.record(z.string(), z.string()).optional(),
+          reuseExisting: z.boolean().optional()
+        })
+        .optional(),
       scenarios: z.array(z.object({ scenario: scenarioSchema, assertions: assertionsSchema.optional() })).min(1)
     })
     .optional(),
@@ -184,11 +215,7 @@ const configSchema = z.object({
 
 export type IngestAuthConfig = { mode: 'none' } | { mode: 'token'; tokens: Array<{ appName: string; token: string }> }
 
-export type DashboardAuthProductionConfig =
-  | { mode: 'none' }
-  | { mode: 'password'; sessionSecret: string; users: Array<{ username: string; passwordHash: string; displayName?: string }> }
-  | { mode: 'oidc'; sessionSecret: string; issuer: string; clientId: string; clientSecret: string; redirectUri: string }
-  | { mode: 'proxy'; userHeader: string; nameHeader?: string }
+export type { DashboardAuthProductionConfig }
 
 export type LiveTransportConfig = { mode: 'memory' } | { mode: 'valkey'; url: string; channel?: string }
 
@@ -209,6 +236,7 @@ export interface OtlpExportConfigInput {
   endpoint: string
   protocol: OtlpProtocolConfig
   headers?: Record<string, string>
+  tls?: { ca?: string; cert?: string; key?: string }
 }
 
 export interface OtlpIngestConfigInput {
@@ -242,13 +270,42 @@ export interface AdvisorConfigShape {
   rules?: Record<string, { minimumSampleSize?: number; enabled?: boolean }>
 }
 
+export interface CiWebServerConfig {
+  command: string
+  cwd?: string
+  env?: Record<string, string>
+  reuseExisting?: boolean
+}
+
+export interface CollectorLoadPolicyConfig {
+  allowRemoteHosts?: string[]
+  maxWorkers?: number
+  maxRps?: number
+  maxConcurrency?: number
+  maxDurationMs?: number
+  maxTargets?: number
+}
+
 export interface ApiscopeConfig {
-  collector?: { host?: string; port?: number; dbPath?: string; retentionRows?: number; storage?: StorageConfig }
+  collector?: {
+    host?: string
+    port?: number
+    dbPath?: string
+    retentionRows?: number
+    storage?: StorageConfig
+    allowedHosts?: string[]
+    maxBodyBytes?: number
+    load?: CollectorLoadPolicyConfig
+  }
   ci?: {
     readiness: { url: string; timeoutMs?: number; intervalMs?: number }
     baselinePath?: string
     tolerances?: { p50Pct?: number; p95Pct?: number; p99Pct?: number; errorRateAbs?: number }
     failOnRouteDrift?: boolean
+    failOnInsights?: 'critical' | 'warning'
+    collectorPort?: number
+    adapterTimeoutMs?: number
+    webServer?: CiWebServerConfig
     scenarios: Array<{ scenario: LoadScenario; assertions?: LoadAssertions }>
   }
   production?: ProductionConfig

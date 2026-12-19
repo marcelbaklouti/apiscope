@@ -32,9 +32,11 @@ function result(overrides: Partial<LoadRunResult>): LoadRunResult {
     totalRequests: 1000,
     errorCount: 5,
     errorRate: 0.005,
+    transportErrorCount: 0,
+    unexpectedStatusCount: 5,
     latency: { p50: 12, p90: 30, p95: 40, p99: 90, p999: 200, mean: 15, min: 2, max: 250 },
     statusDistribution: { '200': 995, '500': 5 },
-    perTarget: [{ label: 'GET /x', count: 1000, p95: 40 }],
+    perTarget: [{ label: 'GET /x', count: 1000, errorCount: 5, errorRate: 0.005, p50: 12, p95: 40, p99: 90 }],
     targetRps: 100,
     achievedRps: 98.5,
     durationMs: 10000,
@@ -45,6 +47,26 @@ function result(overrides: Partial<LoadRunResult>): LoadRunResult {
 }
 
 describe('evaluateAssertions', () => {
+  it('evaluates per-target assertions by label', () => {
+    const withTargets = {
+      ...result({}),
+      perTarget: [
+        { label: 'GET /fast', count: 10, errorCount: 0, errorRate: 0, p50: 5, p95: 8, p99: 9 },
+        { label: 'create-order', count: 10, errorCount: 2, errorRate: 0.2, p50: 50, p95: 120, p99: 200 }
+      ]
+    }
+    const outcomes = evaluateAssertions(withTargets, {
+      targets: { 'GET /fast': { p95MaxMs: 10 }, 'create-order': { p95MaxMs: 100, errorRateMax: 0.05 }, 'GET /absent': { p95MaxMs: 1 } }
+    })
+    expect(outcomes).toEqual([
+      { name: 'GET /fast p95MaxMs', limit: 10, actual: 8, passed: true },
+      { name: 'create-order p95MaxMs', limit: 100, actual: 120, passed: false },
+      { name: 'create-order errorRateMax', limit: 0.05, actual: 0.2, passed: false },
+      { name: 'GET /absent requests', limit: 1, actual: 0, passed: false }
+    ])
+  })
+
+
   it('passes and fails per threshold', () => {
     const outcomes = evaluateAssertions(result({}), {
       p95MaxMs: 50,

@@ -1,5 +1,11 @@
 import { build, type Histogram } from 'hdr-histogram-js'
-import type { LoadRunResult, LoadScenario, SampleEntry, WorkerDoneMessage } from './types'
+import type { ExpectedStatus, LoadRunResult, LoadScenario, SampleEntry, WorkerDoneMessage } from './types'
+
+const defaultExpectedStatuses: ExpectedStatus[] = ['2xx', '3xx']
+
+export function isExpectedStatus(statusCode: number, expected: ExpectedStatus[] = defaultExpectedStatuses): boolean {
+  return expected.some((entry) => (typeof entry === 'number' ? entry === statusCode : `${Math.floor(statusCode / 100)}xx` === entry))
+}
 
 const maxRetainedTraceIds = 1000
 
@@ -23,11 +29,13 @@ export class RunAggregator {
   private readonly histogram = createHistogram()
   private readonly targetHistograms: Histogram[]
   private readonly targetCounts: number[]
+  private readonly targetErrorCounts: number[]
   private readonly statusDistribution: Record<string, number> = {}
   private readonly generatedTraceIds: string[] = []
   private generatedTraceIdCount = 0
   private totalRequests = 0
-  private errorCount = 0
+  private transportErrorCount = 0
+  private unexpectedStatusCount = 0
   private eventLoopLagP99Ms = 0
   private maxScheduleDeviationMs = 0
 
@@ -37,6 +45,17 @@ export class RunAggregator {
   ) {
     this.targetHistograms = scenario.targets.map(() => createHistogram())
     this.targetCounts = scenario.targets.map(() => 0)
+    this.targetErrorCounts = scenario.targets.map(() => 0)
+  }
+
+  private get errorCount(): number {
+    return this.transportErrorCount + this.unexpectedStatusCount
+  }
+
+  private classify(entry: SampleEntry): 'ok' | 'transport-error' | 'unexpected-status' {
+    if (entry.errorMessage !== undefined || entry.statusCode === 0) return 'transport-error'
+    const expectStatus = this.scenario.targets[entry.targetIndex]?.expectStatus
+    return isExpectedStatus(entry.statusCode, expectStatus) ? 'ok' : 'unexpected-status'
   }
 
   addSamples(entries: SampleEntry[]): void {
@@ -49,7 +68,13 @@ export class RunAggregator {
       if (currentCount !== undefined) this.targetCounts[entry.targetIndex] = currentCount + 1
       const statusKey = String(entry.statusCode)
       this.statusDistribution[statusKey] = (this.statusDistribution[statusKey] ?? 0) + 1
-      if (entry.errorMessage !== undefined || entry.statusCode >= 500 || entry.statusCode === 0) this.errorCount += 1
+      const outcome = this.classify(entry)
+      if (outcome === 'transport-error') this.transportErrorCount += 1
+      if (outcome === 'unexpected-status') this.unexpectedStatusCount += 1
+      if (outcome !== 'ok') {
+        const currentErrors = this.targetErrorCounts[entry.targetIndex]
+        if (currentErrors !== undefined) this.targetErrorCounts[entry.targetIndex] = currentErrors + 1
+      }
       if (entry.traceId !== undefined) {
         this.generatedTraceIdCount += 1
         if (this.generatedTraceIds.length < maxRetainedTraceIds) this.generatedTraceIds.push(entry.traceId)
@@ -86,6 +111,8 @@ export class RunAggregator {
       totalRequests: this.totalRequests,
       errorCount: this.errorCount,
       errorRate: this.totalRequests === 0 ? 0 : this.errorCount / this.totalRequests,
+      transportErrorCount: this.transportErrorCount,
+      unexpectedStatusCount: this.unexpectedStatusCount,
       latency: {
         p50: percentile(50),
         p90: percentile(90),
@@ -97,14 +124,22 @@ export class RunAggregator {
         max: this.totalRequests === 0 ? 0 : toMilliseconds(this.histogram.maxValue)
       },
       statusDistribution: this.statusDistribution,
-      perTarget: this.scenario.targets.map((target, index) => ({
-        label: target.label ?? `${target.method} ${target.path}`,
-        count: this.targetCounts[index] ?? 0,
-        p95:
-          (this.targetCounts[index] ?? 0) === 0
-            ? 0
-            : toMilliseconds(this.targetHistograms[index]!.getValueAtPercentile(95))
-      })),
+      perTarget: this.scenario.targets.map((target, index) => {
+        const count = this.targetCounts[index] ?? 0
+        const errorCount = this.targetErrorCounts[index] ?? 0
+        const targetHistogram = this.targetHistograms[index]
+        const targetPercentile = (value: number): number =>
+          count === 0 || targetHistogram === undefined ? 0 : toMilliseconds(targetHistogram.getValueAtPercentile(value))
+        return {
+          label: target.label ?? `${target.method} ${target.path}`,
+          count,
+          errorCount,
+          errorRate: count === 0 ? 0 : errorCount / count,
+          p50: targetPercentile(50),
+          p95: targetPercentile(95),
+          p99: targetPercentile(99)
+        }
+      }),
       targetRps,
       achievedRps: input.durationMs === 0 ? 0 : this.totalRequests / (input.durationMs / 1000),
       durationMs: input.durationMs,

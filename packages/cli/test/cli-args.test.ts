@@ -30,6 +30,16 @@ describe('parseCliArgs', () => {
     })
   })
 
+  it('parses ci scenario filters and a markdown report path', () => {
+    expect(parseCliArgs(['ci', '--scenario', 'smoke', '--scenario', 'checkout', '--markdown', 'summary.md'])).toEqual({
+      command: 'ci',
+      configPath: null,
+      updateBaseline: false,
+      scenarioNames: ['smoke', 'checkout'],
+      markdownPath: 'summary.md'
+    })
+  })
+
   it('parses ci without optional flags', () => {
     expect(parseCliArgs(['ci'])).toEqual({ command: 'ci', configPath: null, updateBaseline: false })
   })
@@ -66,6 +76,18 @@ describe('parseCliArgs', () => {
       baseUrl: 'http://localhost:3000',
       shape: 'ramp',
       out: './apiscope.config.ts'
+    })
+  })
+
+  it('parses generate-scenario from a HAR file', () => {
+    expect(parseCliArgs(['generate-scenario', '--from-har', 'session.har', '--base-url', 'http://localhost:3000'])).toEqual({
+      command: 'generate-scenario',
+      configPath: null,
+      window: '5m',
+      baseUrl: 'http://localhost:3000',
+      shape: 'steady',
+      out: './apiscope.config.ts',
+      fromHar: 'session.har'
     })
   })
 

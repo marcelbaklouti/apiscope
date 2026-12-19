@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { RequestSpan } from '@apiscope/core'
-import { generateScenario, type GeneratedScenario } from '@apiscope/load'
+import { generateScenario, spansFromHar, type GeneratedScenario, type HarLog } from '@apiscope/load'
 import { resolveConfig } from './cli'
 import { resolveStorage } from './storage'
 
@@ -48,10 +48,20 @@ async function generateFromConfiguredStore(
   }
 }
 
+async function generateFromTraffic(input: GenerateScenarioCommandInput, cwd: string): Promise<GeneratedScenario> {
+  const windowMs = parseDurationMs(input.window)
+  const fromCollector = await fetchFromRunningCollector(windowMs, input.baseUrl, input.shape)
+  return fromCollector ?? (await generateFromConfiguredStore(input.configPath, cwd, windowMs, input.baseUrl, input.shape))
+}
+
 export function scenarioConfigModule(generated: GeneratedScenario): string {
   const scenarioJson = JSON.stringify(generated.scenario, null, 2)
   const assertionsJson = JSON.stringify(
-    { p95MaxMs: generated.assertions.p95MaxMs, errorRateMax: generated.assertions.errorRateMax },
+    {
+      p95MaxMs: generated.assertions.p95MaxMs,
+      errorRateMax: generated.assertions.errorRateMax,
+      ...(generated.assertions.targets === undefined ? {} : { targets: generated.assertions.targets })
+    },
     null,
     2
   )
@@ -59,7 +69,7 @@ export function scenarioConfigModule(generated: GeneratedScenario): string {
 
 export default defineConfig({
   ci: {
-    readiness: { url: '${generated.scenario.baseUrl}/health' },
+    readiness: { url: ${JSON.stringify(`${generated.scenario.baseUrl}/health`)} },
     scenarios: [
       {
         scenario: ${scenarioJson},
@@ -77,12 +87,26 @@ export interface GenerateScenarioCommandInput {
   baseUrl: string
   shape: 'steady' | 'ramp'
   out: string
+  fromHar?: string
+}
+
+function generateFromHar(harPath: string, baseUrl: string, shape: 'steady' | 'ramp'): GeneratedScenario {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(harPath, 'utf8'))
+  } catch (error) {
+    throw new Error(`could not read HAR file ${harPath}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const spans = spansFromHar(parsed as HarLog, { origin: baseUrl })
+  if (spans.length === 0) {
+    throw new Error(`no API requests to ${new URL(baseUrl).origin} found in ${harPath}; check --base-url matches the origin recorded in the HAR`)
+  }
+  return generateScenario({ spans, baseUrl, shape })
 }
 
 export async function generateScenarioCommand(input: GenerateScenarioCommandInput, cwd: string): Promise<void> {
-  const windowMs = parseDurationMs(input.window)
-  const fromCollector = await fetchFromRunningCollector(windowMs, input.baseUrl, input.shape)
-  const generated = fromCollector ?? (await generateFromConfiguredStore(input.configPath, cwd, windowMs, input.baseUrl, input.shape))
+  const generated =
+    input.fromHar === undefined ? await generateFromTraffic(input, cwd) : generateFromHar(resolve(cwd, input.fromHar), input.baseUrl, input.shape)
   const outPath = resolve(cwd, input.out)
   mkdirSync(dirname(outPath), { recursive: true })
   writeFileSync(outPath, scenarioConfigModule(generated))

@@ -37,6 +37,31 @@ describe('generateScenario', () => {
     expect((usersBudget?.maxP95Ms ?? 0) > 0).toBe(true)
   })
 
+  it('keeps content negotiation headers and labels targets by route with per-target budgets', () => {
+    const base = Date.now()
+    const withHeaders: RequestSpan = {
+      ...span('POST', '/orders/:id', '/orders/7', base, 30),
+      request: { headers: { 'content-type': 'application/json', accept: 'application/json', 'x-trace': 'abc' }, body: '{"qty":1}' } as never
+    }
+    const generated = generateScenario({ spans: [withHeaders], baseUrl: 'http://127.0.0.1:3000' })
+    const target = generated.scenario.targets[0]
+    expect(target?.headers).toEqual({ 'content-type': 'application/json', accept: 'application/json' })
+    expect(target?.label).toBe('POST /orders/:id')
+    expect(generated.assertions.targets?.['POST /orders/:id']?.p95MaxMs).toBe(30)
+  })
+
+  it('omits bodies that contain secret-looking fields', () => {
+    const base = Date.now()
+    const bodies = ['{"user":{"password":"hunter2"}}', 'username=a&api_key=xyz', '{"accessToken":"abc"}']
+    for (const body of bodies) {
+      const withSecret: RequestSpan = { ...span('POST', '/login', '/login', base, 12), request: { body } as never }
+      const generated = generateScenario({ spans: [withSecret], baseUrl: 'http://127.0.0.1:3000' })
+      expect(generated.scenario.targets[0]?.body, body).toBeUndefined()
+    }
+    const harmless: RequestSpan = { ...span('POST', '/items', '/items', base, 12), request: { body: '{"name":"widget"}' } as never }
+    expect(generateScenario({ spans: [harmless], baseUrl: 'http://127.0.0.1:3000' }).scenario.targets[0]?.body).toBe('{"name":"widget"}')
+  })
+
   it('includes a body only for methods that carried one', () => {
     const base = 1_700_000_000_000
     const withBody: RequestSpan = { ...span('QUERY', '/search', '/search', base, 12), request: { body: '{"q":"x"}' } as never }

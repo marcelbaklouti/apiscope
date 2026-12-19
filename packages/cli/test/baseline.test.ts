@@ -21,6 +21,8 @@ function result(p95: number, errorRate: number): LoadRunResult {
     totalRequests: 100,
     errorCount: Math.round(errorRate * 100),
     errorRate,
+    transportErrorCount: 0,
+    unexpectedStatusCount: Math.round(errorRate * 100),
     latency: { p50: p95 / 2, p90: p95 * 0.9, p95, p99: p95 * 1.5, p999: p95 * 2, mean: p95 / 2, min: 1, max: p95 * 3 },
     statusDistribution: { '200': 100 },
     perTarget: [],

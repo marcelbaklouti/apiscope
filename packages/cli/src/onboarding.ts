@@ -1,17 +1,60 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export interface FrameworkHint {
   name: string
   adapterPackage: string
-  install: string
   snippet: string
+  note?: string
 }
 
 interface PackageManifest {
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
+  packageManager?: string
+}
+
+type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
+
+const lockfileOwners: Array<[string, PackageManager]> = [
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['yarn.lock', 'yarn'],
+  ['bun.lock', 'bun'],
+  ['bun.lockb', 'bun'],
+  ['package-lock.json', 'npm'],
+  ['npm-shrinkwrap.json', 'npm']
+]
+
+const addCommands: Record<PackageManager, string> = {
+  npm: 'npm install',
+  pnpm: 'pnpm add',
+  yarn: 'yarn add',
+  bun: 'bun add'
+}
+
+function packageManagerFromField(manifest: PackageManifest | undefined): PackageManager | undefined {
+  const name = manifest?.packageManager?.split('@')[0]
+  return name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun' ? name : undefined
+}
+
+export function detectPackageManager(cwd: string): PackageManager {
+  let directory = cwd
+  while (true) {
+    const fromField = packageManagerFromField(readPackageManifest(directory))
+    if (fromField !== undefined) return fromField
+    for (const [lockfile, owner] of lockfileOwners) {
+      if (existsSync(join(directory, lockfile))) return owner
+    }
+    if (existsSync(join(directory, '.git'))) return 'npm'
+    const parent = dirname(directory)
+    if (parent === directory) return 'npm'
+    directory = parent
+  }
+}
+
+export function installCommand(cwd: string, packageName: string): string {
+  return `${addCommands[detectPackageManager(cwd)]} ${packageName}`
 }
 
 const nextSnippet = `import { withApiscope } from '@apiscope/next'
@@ -29,9 +72,11 @@ const fastifySnippet = `import { apiscopeFastify } from '@apiscope/fastify'
 
 await app.register(apiscopeFastify, { appName: 'api' })`
 
-const expressSnippet = `import { apiscopeExpress } from '@apiscope/express'
+const expressSnippet = `import { apiscopeErrorHandler, apiscopeExpress } from '@apiscope/express'
 
-app.use(apiscopeExpress({ appName: 'api' }))`
+app.use(apiscopeExpress({ appName: 'api' }))
+
+app.use(apiscopeErrorHandler())`
 
 const honoSnippet = `import { apiscopeHono } from '@apiscope/hono'
 
@@ -40,23 +85,28 @@ apiscopeHono(app, { appName: 'edge-api' })`
 const frameworkDetectors: Array<{ dependencyName: string; hint: FrameworkHint }> = [
   {
     dependencyName: 'next',
-    hint: { name: 'Next.js', adapterPackage: '@apiscope/next', install: 'npm i -D @apiscope/next', snippet: nextSnippet }
+    hint: { name: 'Next.js', adapterPackage: '@apiscope/next', snippet: nextSnippet }
   },
   {
     dependencyName: '@nestjs/core',
-    hint: { name: 'NestJS', adapterPackage: '@apiscope/nestjs', install: 'npm i -D @apiscope/nestjs', snippet: nestjsSnippet }
+    hint: { name: 'NestJS', adapterPackage: '@apiscope/nestjs', snippet: nestjsSnippet }
   },
   {
     dependencyName: 'fastify',
-    hint: { name: 'Fastify', adapterPackage: '@apiscope/fastify', install: 'npm i -D @apiscope/fastify', snippet: fastifySnippet }
+    hint: { name: 'Fastify', adapterPackage: '@apiscope/fastify', snippet: fastifySnippet }
   },
   {
     dependencyName: 'express',
-    hint: { name: 'Express', adapterPackage: '@apiscope/express', install: 'npm i -D @apiscope/express', snippet: expressSnippet }
+    hint: {
+      name: 'Express',
+      adapterPackage: '@apiscope/express',
+      snippet: expressSnippet,
+      note: 'Add apiscopeExpress() before your routes and apiscopeErrorHandler() after them, so thrown errors show up with their stack trace.'
+    }
   },
   {
     dependencyName: 'hono',
-    hint: { name: 'Hono', adapterPackage: '@apiscope/hono', install: 'npm i -D @apiscope/hono', snippet: honoSnippet }
+    hint: { name: 'Hono', adapterPackage: '@apiscope/hono', snippet: honoSnippet }
   }
 ]
 

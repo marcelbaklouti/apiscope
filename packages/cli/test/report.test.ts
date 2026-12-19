@@ -17,9 +17,11 @@ const result: LoadRunResult = {
   totalRequests: 200,
   errorCount: 2,
   errorRate: 0.01,
+  transportErrorCount: 0,
+  unexpectedStatusCount: 2,
   latency: { p50: 12, p90: 30, p95: 42.5, p99: 88, p999: 120, mean: 16, min: 3, max: 140 },
   statusDistribution: { '200': 198, '500': 2 },
-  perTarget: [{ label: 'GET /users', count: 200, p95: 42.5 }],
+  perTarget: [{ label: 'GET /users', count: 200, errorCount: 2, errorRate: 0.01, p50: 12, p95: 42.5, p99: 88 }],
   targetRps: 100,
   achievedRps: 99.1,
   durationMs: 2000,
@@ -69,6 +71,12 @@ describe('reportHasFailures', () => {
 })
 
 describe('renderTerminalReport', () => {
+  it('explains where errors came from', () => {
+    const text = renderTerminalReport(input)
+    expect(text).toContain('2 unexpected status')
+    expect(text).toContain('500 ×2')
+  })
+
   it('renders scenario metrics, checks and drift', () => {
     const text = renderTerminalReport(input)
     expect(text).toContain('smoke')

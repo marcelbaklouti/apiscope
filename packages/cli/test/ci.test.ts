@@ -1,9 +1,10 @@
 import { createServer, type Server } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { runCi } from '../src/ci'
+import { findingsAtOrAbove, runCi } from '../src/ci'
 import type { ApiscopeConfig } from '../src/config'
 
 let server: Server
@@ -45,9 +46,20 @@ function configFor(baseUrl: string, overrides: Partial<NonNullable<ApiscopeConfi
           assertions: { errorRateMax: 0.05 }
         }
       ],
+      collectorPort: 0,
+      adapterTimeoutMs: 0,
       ...overrides
     }
   }
+}
+
+async function freePort(): Promise<number> {
+  const probe = createNetServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const address = probe.address()
+  await new Promise<void>((resolve) => probe.close(() => resolve()))
+  if (address === null || typeof address === 'string') throw new Error('no address')
+  return address.port
 }
 
 describe('runCi', () => {
@@ -115,5 +127,81 @@ describe('runCi', () => {
     const regressionRun = await runCi({ config: regressionConfig, cwd })
     expect(regressionRun.exitCode).toBe(1)
     expect(regressionRun.reportText).toContain('vs baseline')
+  })
+
+  it('starts the configured web server with the collector url and stops it afterwards', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const port = await freePort()
+    const envFile = join(cwd, 'collector-url.txt')
+    const serverScript = [
+      "const { writeFileSync } = require('node:fs')",
+      `writeFileSync(${JSON.stringify(envFile)}, (process.env.APISCOPE_COLLECTOR_URL ?? '') + ' ' + (process.env.APISCOPE_ENABLED ?? ''))`,
+      `require('node:http').createServer((request, response) => { response.writeHead(200); response.end('ok') }).listen(${port}, '127.0.0.1')`
+    ].join(';')
+    const baseUrl = `http://127.0.0.1:${port}`
+    const config = configFor(baseUrl, {
+      webServer: { command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(serverScript)}` }
+    })
+    const run = await runCi({ config, cwd })
+    expect(run.exitCode).toBe(0)
+    expect(readFileSync(envFile, 'utf8')).toMatch(/^ws:\/\/127\.0\.0\.1:\d+ true$/)
+    await expect(fetch(`${baseUrl}/health`)).rejects.toThrow()
+  }, 20000)
+
+  it('refuses to reuse an already running target unless allowed', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const refused = await runCi({ config: configFor(baseUrl, { webServer: { command: 'exit 1' } }), cwd })
+    expect(refused.exitCode).toBe(2)
+    expect(refused.reportText).toContain('reuseExisting')
+    const reused = await runCi({ config: configFor(baseUrl, { webServer: { command: 'exit 1', reuseExisting: true } }), cwd })
+    expect(reused.exitCode).toBe(0)
+  })
+
+  it('runs only the selected scenarios and rejects unknown names', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const config = configFor(baseUrl, {})
+    config.ci!.scenarios.push({
+      scenario: { name: 'second', baseUrl, targets: [{ method: 'GET', path: '/work' }], model: { kind: 'open', phases: [{ durationMs: 300, rps: 10 }] } }
+    })
+    const lines: string[] = []
+    const selected = await runCi({ config, cwd, scenarioNames: ['second'], log: (line) => lines.push(line) })
+    expect(selected.exitCode).toBe(0)
+    expect(lines).toContain('running scenario second')
+    expect(lines).not.toContain('running scenario smoke')
+    const unknown = await runCi({ config, cwd, scenarioNames: ['missing'], log: () => {} })
+    expect(unknown.exitCode).toBe(2)
+    expect(unknown.reportText).toContain('missing')
+  })
+
+  it('appends a markdown summary to the GitHub step summary', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const summaryPath = join(cwd, 'summary.md')
+    const previous = process.env.GITHUB_STEP_SUMMARY
+    process.env.GITHUB_STEP_SUMMARY = summaryPath
+    try {
+      const run = await runCi({ config: configFor(baseUrl, {}), cwd, log: () => {} })
+      expect(run.exitCode).toBe(0)
+    } finally {
+      if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY
+      else process.env.GITHUB_STEP_SUMMARY = previous
+    }
+    const summary = readFileSync(summaryPath, 'utf8')
+    expect(summary).toContain('## apiscope')
+    expect(summary).toContain('| smoke |')
+  })
+})
+
+describe('findingsAtOrAbove', () => {
+  it('selects findings at or above the configured severity', () => {
+    const findings = [
+      { ruleId: 'a', severity: 'advisory', title: 'A' },
+      { ruleId: 'b', severity: 'warning', title: 'B' },
+      { ruleId: 'c', severity: 'critical', title: 'C' }
+    ]
+    expect(findingsAtOrAbove(findings, 'critical').map((finding) => finding.ruleId)).toEqual(['c'])
+    expect(findingsAtOrAbove(findings, 'warning').map((finding) => finding.ruleId)).toEqual(['b', 'c'])
   })
 })

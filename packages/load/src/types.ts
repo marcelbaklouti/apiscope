@@ -1,3 +1,7 @@
+export type StatusClass = '1xx' | '2xx' | '3xx' | '4xx' | '5xx'
+
+export type ExpectedStatus = number | StatusClass
+
 export interface LoadTarget {
   method: string
   path: string
@@ -5,6 +9,7 @@ export interface LoadTarget {
   body?: string
   weight?: number
   label?: string
+  expectStatus?: ExpectedStatus[]
 }
 
 export interface OpenPhase {
@@ -80,14 +85,33 @@ export interface LoadRunResult {
   totalRequests: number
   errorCount: number
   errorRate: number
+  transportErrorCount: number
+  unexpectedStatusCount: number
   latency: LatencySummary
   statusDistribution: Record<string, number>
-  perTarget: Array<{ label: string; count: number; p95: number }>
+  perTarget: TargetResult[]
   targetRps: number | null
   achievedRps: number
   durationMs: number
   workerHealth: { eventLoopLagP99Ms: number; maxScheduleDeviationMs: number }
   generatedTraceIds: { count: number; sample: string[] }
+}
+
+export interface TargetResult {
+  label: string
+  count: number
+  errorCount: number
+  errorRate: number
+  p50: number
+  p95: number
+  p99: number
+}
+
+export interface TargetAssertions {
+  p50MaxMs?: number
+  p95MaxMs?: number
+  p99MaxMs?: number
+  errorRateMax?: number
 }
 
 export interface LoadAssertions {
@@ -96,6 +120,7 @@ export interface LoadAssertions {
   p99MaxMs?: number
   errorRateMax?: number
   achievedRpsMin?: number
+  targets?: Record<string, TargetAssertions>
 }
 
 export interface AssertionOutcome {

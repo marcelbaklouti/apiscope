@@ -6,7 +6,6 @@ import {
   createCollector,
   createDashboardAuthenticator,
   createKeepAllSampler,
-  createNoneIngestAuthenticator,
   createTailSampler,
   createTokenIngestAuthenticator,
   createValkeyLiveTransport,
@@ -17,17 +16,34 @@ import {
 } from '@apiscope/collector'
 import { createCollectorClient, startHttpServer, startStdioServer } from '@apiscope/mcp'
 import { runCi } from './ci'
+import { prepareDataDirectory } from './data-dir'
 import { ConfigError, loadConfig, type ApiscopeConfig, type OtlpConfig, type ProductionConfig } from './config'
 import { generateScenarioCommand } from './generate-scenario'
-import { alreadyInstrumented, detectFramework, openBrowser, shouldOpenBrowser } from './onboarding'
+import { alreadyInstrumented, detectFramework, installCommand, openBrowser, shouldOpenBrowser } from './onboarding'
 import { resolveSecret } from './secrets'
 import { resolveStorage } from './storage'
 
 export type CliInvocation =
   | { command: 'dev'; configPath: string | null; open: boolean }
   | { command: 'serve'; configPath: string | null }
-  | { command: 'ci'; configPath: string | null; updateBaseline: boolean; jsonPath?: string; junitPath?: string }
-  | { command: 'generate-scenario'; configPath: string | null; window: string; baseUrl: string; shape: 'steady' | 'ramp'; out: string }
+  | {
+      command: 'ci'
+      configPath: string | null
+      updateBaseline: boolean
+      jsonPath?: string
+      junitPath?: string
+      markdownPath?: string
+      scenarioNames?: string[]
+    }
+  | {
+      command: 'generate-scenario'
+      configPath: string | null
+      window: string
+      baseUrl: string
+      shape: 'steady' | 'ramp'
+      out: string
+      fromHar?: string
+    }
   | { command: 'mcp'; http: boolean; port: number | null; collectorUrl: string | null }
   | { command: 'help' }
 
@@ -43,10 +59,13 @@ export function parseCliArgs(argv: string[]): CliInvocation {
       'update-baseline': { type: 'boolean', default: false },
       json: { type: 'string' },
       junit: { type: 'string' },
+      markdown: { type: 'string' },
+      scenario: { type: 'string', multiple: true },
       window: { type: 'string' },
       'base-url': { type: 'string' },
       shape: { type: 'string' },
       out: { type: 'string' },
+      'from-har': { type: 'string' },
       http: { type: 'boolean', default: false },
       port: { type: 'string' },
       collector: { type: 'string' },
@@ -65,7 +84,9 @@ export function parseCliArgs(argv: string[]): CliInvocation {
       configPath,
       updateBaseline: values['update-baseline'] === true,
       ...(values.json === undefined ? {} : { jsonPath: values.json }),
-      ...(values.junit === undefined ? {} : { junitPath: values.junit })
+      ...(values.junit === undefined ? {} : { junitPath: values.junit }),
+      ...(values.markdown === undefined ? {} : { markdownPath: values.markdown }),
+      ...(values.scenario === undefined || values.scenario.length === 0 ? {} : { scenarioNames: values.scenario })
     }
   }
   if (command === 'generate-scenario') {
@@ -76,7 +97,8 @@ export function parseCliArgs(argv: string[]): CliInvocation {
       window: values.window ?? defaultGenerateScenarioWindow,
       baseUrl: values['base-url'],
       shape: values.shape === 'ramp' ? 'ramp' : 'steady',
-      out: values.out ?? defaultGenerateScenarioOut
+      out: values.out ?? defaultGenerateScenarioOut,
+      ...(values['from-har'] === undefined ? {} : { fromHar: values['from-har'] })
     }
   }
   if (command === 'mcp') {
@@ -100,10 +122,13 @@ usage:
     --update-baseline                   write a new baseline instead of checking
     --json path                         write a json report
     --junit path                        write a junit xml report
+    --markdown path                     write a markdown summary (also appended to GITHUB_STEP_SUMMARY)
+    --scenario name                     run only this scenario (repeatable)
   apiscope generate-scenario --base-url <url>   turn observed traffic into a scenario
     --window duration                   how far back to look, e.g. 5m (default 5m)
     --shape steady|ramp                 load shape (default steady)
     --out path                          config file to write (default ./apiscope.config.ts)
+    --from-har file                     build the scenario from a HAR recording instead of captured traffic
   apiscope mcp [--http] [--port n] [--collector url]   run the mcp server for coding agents
     --http                               serve over streamable http instead of stdio
     --port n                             http port (default 0, an ephemeral port)
@@ -139,7 +164,10 @@ async function resolveDashboardAuth(production: ProductionConfig | undefined): P
     issuer: dashboardAuth.issuer,
     clientId: dashboardAuth.clientId,
     clientSecret: resolveSecret(dashboardAuth.clientSecret),
-    redirectUri: dashboardAuth.redirectUri
+    redirectUri: dashboardAuth.redirectUri,
+    ...(dashboardAuth.allowedEmails === undefined ? {} : { allowedEmails: dashboardAuth.allowedEmails }),
+    ...(dashboardAuth.allowedDomains === undefined ? {} : { allowedDomains: dashboardAuth.allowedDomains }),
+    ...(dashboardAuth.allowedSubjects === undefined ? {} : { allowedSubjects: dashboardAuth.allowedSubjects })
   })
 }
 
@@ -178,6 +206,13 @@ function resolveOtlpOptions(otlp: OtlpConfig | undefined): Pick<CollectorOptions
                   headers: Object.fromEntries(
                     Object.entries(exportConfig.headers).map(([key, value]) => [key, resolveSecret(value)])
                   )
+                }),
+            ...(exportConfig.tls === undefined
+              ? {}
+              : {
+                  tls: Object.fromEntries(
+                    Object.entries(exportConfig.tls).flatMap(([field, reference]) => (reference === undefined ? [] : [[field, resolveSecret(reference)]]))
+                  )
                 })
           }
         }),
@@ -194,7 +229,8 @@ interface StartCollectorServerOptions {
 async function startCollectorServer(configPath: string | null, options: StartCollectorServerOptions): Promise<void> {
   const cwd = process.cwd()
   const config = await resolveConfig(configPath, cwd)
-  const dbPath = config.collector?.dbPath ?? join(cwd, '.apiscope', 'apiscope.db')
+  const defaultDataDirectory = join(cwd, '.apiscope')
+  const dbPath = config.collector?.dbPath ?? join(defaultDataDirectory, 'apiscope.db')
   let dashboardDir: string | undefined
   try {
     const require = createRequire(import.meta.url)
@@ -204,12 +240,15 @@ async function startCollectorServer(configPath: string | null, options: StartCol
   }
   const storage = config.collector?.storage
   const store = await resolveStorage(storage)
-  if (storage === undefined) mkdirSync(dirname(dbPath), { recursive: true })
+  if (storage === undefined) {
+    if (dirname(dbPath) === defaultDataDirectory) prepareDataDirectory(defaultDataDirectory)
+    else mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
+  }
   const production = config.production
   const ingestAuthConfig = production?.ingestAuth
   const ingestAuth =
     ingestAuthConfig === undefined || ingestAuthConfig.mode === 'none'
-      ? createNoneIngestAuthenticator()
+      ? undefined
       : createTokenIngestAuthenticator(ingestAuthConfig.tokens.map((entry) => ({ appName: entry.appName, token: resolveSecret(entry.token) })))
   const dashboardAuth = await resolveDashboardAuth(production)
   const hub = await resolveLiveTransport(production)
@@ -232,8 +271,11 @@ async function startCollectorServer(configPath: string | null, options: StartCol
     ...(config.collector?.retentionRows === undefined ? {} : { retentionRows: config.collector.retentionRows }),
     ...(dashboardDir === undefined ? {} : { dashboardDir }),
     ...(store === undefined ? {} : { store }),
-    ingestAuth,
+    ...(ingestAuth === undefined ? {} : { ingestAuth }),
     ...(dashboardAuth === undefined ? {} : { dashboardAuth }),
+    ...(config.collector?.allowedHosts === undefined ? {} : { allowedHosts: config.collector.allowedHosts }),
+    ...(config.collector?.maxBodyBytes === undefined ? {} : { maxBodyBytes: config.collector.maxBodyBytes }),
+    ...(config.collector?.load === undefined ? {} : { load: config.collector.load }),
     ...(hub === undefined ? {} : { hub }),
     sampler,
     ...(tls === undefined ? {} : { tls }),
@@ -255,11 +297,12 @@ async function startCollectorServer(configPath: string | null, options: StartCol
         console.log(`\ndetected ${hint.name}, its traffic will appear here`)
       } else {
         console.log(`\ndetected ${hint.name}. Instrument your app:\n`)
-        console.log(`  ${hint.install}\n`)
+        console.log(`  ${installCommand(cwd, hint.adapterPackage)}\n`)
         for (const line of hint.snippet.split('\n')) {
           console.log(line.length === 0 ? '' : `  ${line}`)
         }
         console.log('')
+        if (hint.note !== undefined) console.log(`${hint.note}\n`)
       }
     }
     if (shouldOpenBrowser(options.open ?? true)) openBrowser(dashboardUrl)
@@ -338,7 +381,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       cwd,
       updateBaseline: invocation.updateBaseline,
       ...(invocation.jsonPath === undefined ? {} : { jsonPath: invocation.jsonPath }),
-      ...(invocation.junitPath === undefined ? {} : { junitPath: invocation.junitPath })
+      ...(invocation.junitPath === undefined ? {} : { junitPath: invocation.junitPath }),
+      ...(invocation.markdownPath === undefined ? {} : { markdownPath: invocation.markdownPath }),
+      ...(invocation.scenarioNames === undefined ? {} : { scenarioNames: invocation.scenarioNames })
     })
     process.exitCode = run.exitCode
   } catch (error) {
