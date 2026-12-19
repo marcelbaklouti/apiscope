@@ -3,25 +3,16 @@ import type { Finding } from '../lib/types'
 
 export interface FindingCardProps {
   finding: Finding
+  rank: number
   expanded: boolean
   onToggle(): void
   onDismiss(): void
 }
 
-const CATEGORY_LABEL: Record<Finding['category'], string> = {
-  performance: 'performance',
-  payload: 'payload',
-  caching: 'caching',
-  database: 'database',
-  dependencies: 'dependencies',
-  reliability: 'reliability',
-  code: 'code'
-}
-
 const SEVERITY_LABEL: Record<Finding['severity'], string> = {
-  critical: 'critical',
-  warning: 'warning',
-  advisory: 'advisory'
+  critical: 'Fix now',
+  warning: 'Worth fixing',
+  advisory: 'Good to know'
 }
 
 function copyToClipboard(text: string): Promise<void> {
@@ -46,12 +37,24 @@ function copyToClipboard(text: string): Promise<void> {
   })
 }
 
-function evidenceHref(deepLink: string): string {
-  return deepLink.startsWith('/') ? `#${deepLink}` : deepLink
+function evidenceHref(finding: Finding): string {
+  const target = finding.evidence.deepLink.replace(/^#/, '')
+  const firstSpanId = finding.evidence.spanIds[0]
+  if (target.startsWith('/inspector') || target.startsWith('/requests')) {
+    return firstSpanId === undefined ? '#/requests' : `#/requests/${firstSpanId}`
+  }
+  if (target.startsWith('/routes')) {
+    const method = /^([A-Z]+) /.exec(finding.title)?.[1]
+    const pattern = finding.scope.routePattern
+    return method !== undefined && pattern !== undefined
+      ? `#/routes/${encodeURIComponent(method)}/${encodeURIComponent(pattern)}`
+      : '#/routes'
+  }
+  return `#${target}`
 }
 
 export function FindingCard(props: FindingCardProps): ReactNode {
-  const { finding, expanded, onToggle, onDismiss } = props
+  const { finding, rank, expanded, onToggle, onDismiss } = props
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -66,138 +69,65 @@ export function FindingCard(props: FindingCardProps): ReactNode {
     void copyToClipboard(finding.fix.codeSnippet).then(() => {
       setCopied(true)
       if (copyTimer.current !== null) clearTimeout(copyTimer.current)
-      copyTimer.current = setTimeout(() => setCopied(false), 1200)
+      copyTimer.current = setTimeout(() => setCopied(false), 1400)
     })
   }
 
-  const routeLabel =
-    finding.scope.level === 'route' && finding.scope.routePattern !== undefined
-      ? finding.scope.routePattern
-      : null
+  const routeLabel = finding.scope.level === 'route' && finding.scope.routePattern !== undefined ? finding.scope.routePattern : null
+  const bodyId = `finding-body-${finding.ruleId}-${rank}`
 
   return (
-    <article className="finding" data-severity={finding.severity} data-expanded={expanded}>
-      <div className="finding-head">
-        <span className="finding-rail" aria-hidden="true" />
-        <button
-          type="button"
-          className="finding-toggle-btn"
-          data-testid="finding-toggle"
-          aria-expanded={expanded}
-          onClick={onToggle}
-        >
-          <span className="finding-head-main">
-            <span className="finding-chips">
-              <span
-                className="finding-chip finding-chip-severity"
-                data-testid="finding-severity"
-                data-severity={finding.severity}
-              >
-                {SEVERITY_LABEL[finding.severity]}
-              </span>
-              <span className="finding-chip finding-chip-category">{CATEGORY_LABEL[finding.category]}</span>
-              {routeLabel !== null && <span className="finding-route mono">{routeLabel}</span>}
-            </span>
-            <span className="finding-title" data-testid="finding-title">
-              {finding.title}
-            </span>
-            <span className="finding-why">{finding.whatAndWhy}</span>
-            <span className="finding-impact mono" data-testid="finding-impact">
-              {finding.impact.humanized}
-            </span>
+    <li className="finding" data-severity={finding.severity} data-expanded={expanded}>
+      <span className="finding-rank" aria-label={`rank ${rank}`}>
+        {rank}
+      </span>
+      <div className="finding-main">
+        <p className="finding-meta">
+          <span className="finding-severity" data-testid="finding-severity" data-severity={finding.severity}>
+            {SEVERITY_LABEL[finding.severity]}
           </span>
-          <span className="finding-caret" aria-hidden="true" data-expanded={expanded}>
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-              <path
-                d="M3.5 5.25 7 8.75l3.5-3.5"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </span>
-        </button>
-        <button
-          type="button"
-          className="finding-dismiss"
-          data-testid="finding-dismiss"
-          aria-label="dismiss finding"
-          onClick={onDismiss}
-        >
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-            <path d="M3.2 3.2l6.6 6.6M9.8 3.2l-6.6 6.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          </svg>
-        </button>
-      </div>
-
-      {expanded && (
-        <div className="finding-body">
-          <p className="finding-fix-explain">{finding.fix.explanation}</p>
-
-          {finding.fix.codeSnippet !== undefined && (
-            <div className="finding-snippet-wrap">
-              <pre className="finding-snippet mono" data-testid="finding-snippet">
-                <code>{finding.fix.codeSnippet}</code>
-              </pre>
-              <button
-                type="button"
-                className="finding-copy"
-                data-testid="finding-copy"
-                data-copied={copied}
-                onClick={handleCopy}
-              >
-                {copied ? (
-                  <span data-testid="finding-copied" className="finding-copied">
-                    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-                      <path
-                        d="M2.5 6.8 5 9.3l5.5-5.6"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    copied
-                  </span>
-                ) : (
-                  <span className="finding-copy-idle">
-                    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-                      <rect x="3.2" y="3.2" width="6.4" height="6.4" rx="1.3" stroke="currentColor" strokeWidth="1.2" />
-                      <path d="M2 8.2V2.4A1.4 1.4 0 0 1 3.4 1h4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                    </svg>
-                    copy fix
-                  </span>
-                )}
-              </button>
-            </div>
-          )}
-
-          <div className="finding-actions">
-            <a
-              className="finding-evidence"
-              data-testid="finding-evidence"
-              href={evidenceHref(finding.evidence.deepLink)}
-            >
-              show me the evidence
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                <path
-                  d="M3 9 9 3M9 3H4.5M9 3v4.5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </a>
+          <span>{finding.category}</span>
+          {routeLabel !== null && <span className="path">{routeLabel}</span>}
+        </p>
+        <h3 className="finding-title" data-testid="finding-title">
+          {finding.title}
+        </h3>
+        <p className="finding-impact" data-testid="finding-impact">
+          {finding.impact.humanized}
+        </p>
+        <p className="finding-why">{finding.whatAndWhy}</p>
+        <div className="finding-actions">
+          <button type="button" className="key" data-testid="finding-toggle" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}>
+            {expanded ? 'Hide the fix' : 'Show the fix'}
+          </button>
+          <a className="text-link" data-testid="finding-evidence" href={evidenceHref(finding)}>
+            Open the requests behind this
+          </a>
+          <button type="button" className="text-button finding-dismiss" data-testid="finding-dismiss" onClick={onDismiss}>
+            Not now
+          </button>
+        </div>
+        {expanded && (
+          <div className="finding-body" id={bodyId}>
+            <p>{finding.fix.explanation}</p>
+            {finding.fix.codeSnippet !== undefined && (
+              <div className="code-with-action">
+                <pre className="glass code" data-testid="finding-snippet">
+                  <code>{finding.fix.codeSnippet}</code>
+                </pre>
+                <button type="button" className="key" data-testid="finding-copy" onClick={handleCopy}>
+                  {copied ? <span data-testid="finding-copied">Copied</span> : 'Copy the fix'}
+                </button>
+              </div>
+            )}
             {finding.fix.docsUrl !== undefined && (
-              <a className="finding-docs" href={finding.fix.docsUrl} target="_blank" rel="noreferrer">
-                docs
+              <a className="text-link" href={finding.fix.docsUrl} target="_blank" rel="noreferrer">
+                Read the docs for this fix
               </a>
             )}
           </div>
-        </div>
-      )}
-    </article>
+        )}
+      </div>
+    </li>
   )
 }

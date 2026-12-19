@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { useDashboardStore } from '../lib/store'
+import { formatMilliseconds } from '../lib/format'
 import type { DependencyEdge, DependencyGraph, DependencyNode } from '../lib/types'
 
 const ROW_HEIGHT = 32
@@ -8,7 +9,7 @@ const COLUMN_PADDING_TOP = 12
 
 function dependencyNodeColor(kind: DependencyNode['kind']): string {
   if (kind === 'db') return 'var(--kind-db)'
-  if (kind === 'http') return 'var(--status-3xx)'
+  if (kind === 'http') return 'var(--kind-http)'
   return 'var(--text)'
 }
 
@@ -37,54 +38,48 @@ export function Dependencies() {
   const dependencyIndexById = new Map(dependencyNodes.map((node, index) => [node.id, index]))
   const svgHeight = Math.max(routeNodes.length, dependencyNodes.length) * ROW_HEIGHT + COLUMN_PADDING_TOP * 2
   const hoveredEdge = edges.find((edge) => edgeKey(edge) === hoveredEdgeKey) ?? null
+  const busiestEdge = edges.reduce<DependencyEdge | null>((busiest, edge) => (busiest === null || edge.count > busiest.count ? edge : busiest), null)
+  const readoutEdge = hoveredEdge ?? busiestEdge
 
-  if (graph === null) return <div className="empty">loading dependency graph</div>
+  if (graph === null) return <p className="ledger-note">Loading the dependency graph.</p>
   if (routeNodes.length === 0) {
-    return <div className="empty">no requests with downstream calls captured yet</div>
+    return (
+      <div className="state-message">
+        <h1 className="verdict-headline">No outgoing calls yet</h1>
+        <p className="verdict-lede">As soon as a request queries a database or calls another service, the connection shows up here.</p>
+      </div>
+    )
   }
 
+  const routeLabel = (id: string) => routeNodes.find((node) => node.id === id)?.label ?? id
+  const dependencyLabel = (id: string) => dependencyNodes.find((node) => node.id === id)?.label ?? id
+
   return (
-    <div>
-      {hoveredEdge !== null && (
-        <div className="card" data-testid="dependency-readout" style={{ marginBottom: 12 }}>
-          <p className="metric" style={{ margin: 0 }}>
-            {routeNodes.find((node) => node.id === hoveredEdge.from)?.label} → {dependencyNodes.find((node) => node.id === hoveredEdge.to)?.label}
-          </p>
-          <p className="metric" style={{ margin: '4px 0 0' }}>
-            {hoveredEdge.count} calls · p95 {hoveredEdge.p95Ms.toFixed(1)}ms
-          </p>
-        </div>
+    <div className="area-stack">
+      {readoutEdge !== null && (
+        <p className="flame-readout" data-testid={hoveredEdge === null ? undefined : 'dependency-readout'}>
+          {hoveredEdge === null && 'Busiest connection: '}
+          <span className="path">{routeLabel(readoutEdge.from)}</span> called <span className="path">{dependencyLabel(readoutEdge.to)}</span>{' '}
+          <span className="figure">{readoutEdge.count}</span> times; one in twenty calls took longer than <span className="figure">{formatMilliseconds(readoutEdge.p95Ms)}</span>.
+        </p>
       )}
-      <div className="card">
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 240px 1fr', gap: 0 }}>
+      <div className="glass dependency-glass">
+        <div className="dependency-columns">
           <div>
             {routeNodes.map((node) => (
               <div
                 key={node.id}
                 data-testid="dependency-route-node"
-                className="mono"
-                style={{
-                  height: ROW_HEIGHT,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'flex-end',
-                  paddingRight: 8,
-                  fontSize: 'var(--text-2xs)',
-                  color:
-                    hoveredEdge !== null && hoveredEdge.from === node.id ? 'var(--text)' : 'var(--text-dim)'
-                }}
+                className="dependency-node"
+                data-side="route"
+                data-lit={hoveredEdge !== null && hoveredEdge.from === node.id}
+                style={{ height: ROW_HEIGHT }}
               >
                 {node.label}
               </div>
             ))}
           </div>
-          <svg
-            data-testid="dependency-graph"
-            viewBox={`0 0 240 ${svgHeight}`}
-            width="240"
-            height={svgHeight}
-            style={{ display: 'block' }}
-          >
+          <svg data-testid="dependency-graph" viewBox={`0 0 240 ${svgHeight}`} width="240" height={svgHeight} className="dependency-svg">
             {edges.map((edge) => {
               const fromIndex = routeIndexById.get(edge.from)
               const toIndex = dependencyIndexById.get(edge.to)
@@ -99,10 +94,9 @@ export function Dependencies() {
                   data-testid="dependency-edge"
                   d={`M 0 ${y1} C 100 ${y1}, 140 ${y2}, 240 ${y2}`}
                   fill="none"
-                  stroke={toNode === undefined ? 'var(--text-dim)' : dependencyNodeColor(toNode.kind)}
+                  stroke={toNode === undefined ? 'var(--text-3)' : dependencyNodeColor(toNode.kind)}
                   strokeWidth={isHovered ? 4 : Math.max(1, (edge.count / maxCount) * 6)}
-                  strokeOpacity={isHovered ? 1 : 0.55}
-                  style={{ cursor: 'pointer' }}
+                  strokeOpacity={hoveredEdgeKey === null || isHovered ? 0.9 : 0.25}
                   onMouseEnter={() => setHoveredEdgeKey(edgeKey(edge))}
                   onMouseLeave={() => setHoveredEdgeKey(null)}
                 />
@@ -114,16 +108,10 @@ export function Dependencies() {
               <div
                 key={node.id}
                 data-testid="dependency-target-node"
-                className="mono"
-                style={{
-                  height: ROW_HEIGHT,
-                  display: 'flex',
-                  alignItems: 'center',
-                  paddingLeft: 8,
-                  fontSize: 'var(--text-2xs)',
-                  color:
-                    hoveredEdge !== null && hoveredEdge.to === node.id ? dependencyNodeColor(node.kind) : 'var(--text-dim)'
-                }}
+                className="dependency-node"
+                data-side="target"
+                data-lit={hoveredEdge !== null && hoveredEdge.to === node.id}
+                style={{ height: ROW_HEIGHT, color: dependencyNodeColor(node.kind) }}
               >
                 {node.label}
               </div>

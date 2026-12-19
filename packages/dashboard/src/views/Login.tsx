@@ -1,3 +1,4 @@
+import { Wordmark } from '../components/BrandMark'
 import { useState, type FormEvent } from 'react'
 
 function describeLoginFailure(response: Response): string {
@@ -36,26 +37,27 @@ export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
   }
 
   return (
-    <div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>
-      <div className="card" style={{ width: 320 }}>
-        <h2>apiscope</h2>
-        <form style={{ display: 'grid', gap: 8 }} onSubmit={(event) => void submit(event)}>
-          <label>
-            username <input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
+    <div className="login">
+      <div className="login-panel">
+        <a className="wordmark-link" href="#/now" aria-label="apiscope">
+          <Wordmark />
+        </a>
+        <h1>Sign in to the collector</h1>
+        <form className="login-form" onSubmit={(event) => void submit(event)}>
+          <label className="field">
+            <span className="field-label">Username</span>
+            <input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
           </label>
-          <label>
-            password{' '}
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
+          <label className="field">
+            <span className="field-label">Password</span>
+            <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
           </label>
           <button type="submit" className="primary" disabled={submitting}>
-            {submitting ? 'signing in' : 'sign in'}
+            {submitting ? 'Signing in' : 'Sign in'}
           </button>
-          <a href="/auth/login">sign in with SSO</a>
+          <a className="button-link" href="/auth/login">
+            Sign in with SSO
+          </a>
           {error !== null && (
             <div className="banner" data-kind="error" role="alert">
               {error}

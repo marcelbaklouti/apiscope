@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isSpanQueryEmpty } from '../lib/api'
 import { useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
@@ -6,6 +6,8 @@ import { MetricExplainer } from '../components/MetricExplainer'
 import { curlCommand, fetchSnippet, reproducibleRequest } from '../lib/request-snippets'
 import { editorLabels, editorUrl, parseStack, type EditorChoice } from '../lib/stack-frames'
 import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY, isAnyString, useStoredState } from '../lib/stored-state'
+import { EDITOR_CHOICES, usePreferences } from '../lib/preferences'
+import { formatMilliseconds, humanizeBytes, statusClass } from '../lib/format'
 import type { Child, NPlusOneGroup, ReplayResult, Span, SpanDetail, SpanError, SpanQuery } from '../lib/types'
 
 function payloadBytes(payload: Span['response']): number | null {
@@ -19,95 +21,96 @@ function payloadBytes(payload: Span['response']): number | null {
   return null
 }
 
-function humanizeBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  const kilobytes = bytes / 1024
-  if (kilobytes < 1024) return `${Math.round(kilobytes)} KB`
-  return `${(kilobytes / 1024).toFixed(1)} MB`
-}
-
-export function formatDuration(milliseconds: number): string {
-  if (milliseconds < 1) return `${Math.round(milliseconds * 1000)}µs`
-  return `${milliseconds.toFixed(1)}ms`
-}
-
-function waterfallRowLabel(child: Child): string {
-  return child.kind === 'db' ? `${child.system} · ${child.statement}` : `${child.method} ${child.url}`
-}
-
-function waterfallRowBarColor(kind: 'root' | 'db' | 'fetch'): string {
-  if (kind === 'root') return 'var(--text-dim)'
-  if (kind === 'db') return 'var(--kind-db)'
-  return 'var(--status-3xx)'
+function waterfallRowLabel(child: Child): ReactNode {
+  if (child.kind === 'db') {
+    return (
+      <>
+        <span className="kind" data-kind="db">
+          {child.system}
+        </span>{' '}
+        {child.statement}
+      </>
+    )
+  }
+  return (
+    <>
+      <span className="kind" data-kind="http">
+        {child.method}
+      </span>{' '}
+      {child.url}
+    </>
+  )
 }
 
 function Waterfall({ span, childSpans }: { span: Span; childSpans: Child[] }) {
   const total = Math.max(span.timing.duration, 1)
   const rows = [
-    { label: `${span.method} ${span.actualPath}`, start: 0, duration: span.timing.duration, root: true, kind: 'root' as const, child: null as Child | null },
+    {
+      label: (
+        <>
+          {span.method} {span.actualPath}
+        </>
+      ) as ReactNode,
+      start: 0,
+      duration: span.timing.duration,
+      kind: 'root' as 'root' | 'db' | 'fetch',
+      child: null as Child | null
+    },
     ...childSpans.map((child) => ({
       label: waterfallRowLabel(child),
       start: Math.max(0, child.timing.start - span.timing.start),
       duration: child.timing.duration,
-      root: false,
-      kind: child.kind,
+      kind: child.kind as 'root' | 'db' | 'fetch',
       child
     }))
   ]
   return (
-    <div data-testid="waterfall">
-      {rows.map((row, index) => (
-        <div
-          key={index}
-          data-testid={row.kind === 'db' ? 'waterfall-row-db' : row.kind === 'fetch' ? 'waterfall-row-fetch' : 'waterfall-row-root'}
-          className="waterfall-row"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '260px 1fr 70px 60px',
-            gap: 8,
-            alignItems: 'center',
-            paddingLeft: row.root ? 0 : 16,
-            borderLeft: row.root ? 'none' : '1px solid var(--border-hairline)',
-            marginLeft: row.root ? 0 : 4
-          }}
-        >
-          <span
-            className="mono"
-            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: row.root ? 600 : 400 }}
+    <section aria-labelledby="timeline-heading">
+      <h3 id="timeline-heading" className="section-title">
+        Where the time went
+      </h3>
+      <div className="glass waterfall" data-testid="waterfall">
+        {rows.map((row, index) => (
+          <div
+            key={index}
+            data-testid={row.kind === 'db' ? 'waterfall-row-db' : row.kind === 'fetch' ? 'waterfall-row-fetch' : 'waterfall-row-root'}
+            className="waterfall-row"
+            data-kind={row.kind}
           >
-            {row.label}
-          </span>
-          <div style={{ position: 'relative', height: 10, background: 'var(--bg)' }}>
-            <div
-              style={{
-                position: 'absolute',
-                left: `${(row.start / total) * 100}%`,
-                width: `${Math.max((row.duration / total) * 100, 0.5)}%`,
-                top: 2,
-                bottom: 2,
-                background: waterfallRowBarColor(row.kind)
-              }}
-            />
+            <span className="waterfall-label" title={row.child === null ? `${span.method} ${span.actualPath}` : row.child.kind === 'db' ? row.child.statement : `${row.child.method} ${row.child.url}`}>
+              {row.label}
+            </span>
+            <span className="waterfall-track">
+              <span
+                className="waterfall-bar"
+                style={{
+                  left: `${(row.start / total) * 100}%`,
+                  width: `${Math.max((row.duration / total) * 100, 0.6)}%`
+                }}
+              />
+            </span>
+            <span className="figure">{formatMilliseconds(row.duration)}</span>
+            <span className="figure waterfall-rows">
+              {row.child?.kind === 'db' && row.child.rowCount !== null ? `${row.child.rowCount} ${row.child.rowCount === 1 ? 'row' : 'rows'}` : ''}
+            </span>
           </div>
-          <span className="num">{formatDuration(row.duration)}</span>
-          <span className="num" style={{ color: 'var(--text-dim)' }}>
-            {row.child?.kind === 'db' && row.child.rowCount !== null ? `${row.child.rowCount} ${row.child.rowCount === 1 ? 'row' : 'rows'}` : ''}
-          </span>
-        </div>
-      ))}
-    </div>
+        ))}
+      </div>
+    </section>
   )
 }
 
 function NPlusOneBanner({ groups }: { groups: NPlusOneGroup[] }) {
   if (groups.length === 0) return null
   return (
-    <div className="banner" data-kind="warn" data-testid="n-plus-one-banner">
+    <div className="callout" data-tone="warn" data-testid="n-plus-one-banner">
+      <h3 className="callout-title">The same query ran in a loop</h3>
       {groups.map((group, index) => (
-        <div key={index} className="mono">
-          n+1: {group.count}× {group.system} · {group.template}
-        </div>
+        <p key={index}>
+          <span className="figure">n+1: {group.count}×</span> on {group.system}: <code className="inline-code">{group.template}</code>
+        </p>
       ))}
+      <p>Load the rows in one query, with a join or an IN list, instead of one query per item.</p>
     </div>
   )
 }
@@ -116,11 +119,11 @@ function PayloadCard({ title, payload }: { title: string; payload: Span['request
   if (payload === undefined) return null
   const bytes = title === 'response' ? payloadBytes(payload) : null
   return (
-    <section className="card">
-      <h3>
-        {title}
+    <section aria-label={title}>
+      <h3 className="section-title section-title-row">
+        <span>{title === 'request' ? 'Request headers' : 'Response headers'}</span>
         {bytes !== null && (
-          <span className="metric" style={{ color: 'var(--text-dim)', marginLeft: 8 }}>
+          <span className="section-note">
             <MetricExplainer
               label="payload size"
               explanation="Bytes sent back to the client. Large text bodies without compression cost users download time; consider gzip or trimming fields."
@@ -130,48 +133,36 @@ function PayloadCard({ title, payload }: { title: string; payload: Span['request
           </span>
         )}
         {payload.redactedHeaders.length > 0 && (
-          <span className="metric" style={{ color: 'var(--status-4xx)', marginLeft: 8 }}>
+          <span className="section-note" data-tone="warn">
             {payload.redactedHeaders.length} redacted
           </span>
         )}
         {payload.truncated && (
-          <span className="metric" style={{ color: 'var(--status-4xx)', marginLeft: 8 }}>
-            truncated
+          <span className="section-note" data-tone="warn">
+            body cut at the capture limit
           </span>
         )}
       </h3>
-      <table>
+      <table className="header-table">
         <tbody>
           {Object.entries(payload.headers).map(([name, value]) => (
             <tr key={name}>
-              <td className="mono">{name}</td>
-              <td className="mono">{value}</td>
+              <th scope="row">{name}</th>
+              <td>{value}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {payload.body !== undefined && <pre className="mono">{payload.body}</pre>}
+      {payload.body !== undefined && <pre className="glass code">{payload.body}</pre>}
     </section>
   )
 }
 
 const VISIBLE_ROW_LIMIT = 200
 const FILTER_DEBOUNCE_MS = 250
-const EDITOR_CHOICES = Object.keys(editorLabels) as EditorChoice[]
-
-function isEditorChoice(value: string): value is EditorChoice {
-  return (EDITOR_CHOICES as string[]).includes(value)
-}
-
 function normalizeStatusInput(value: string): string {
   const trimmed = value.trim().toLowerCase()
   return /^[1-5]$/.test(trimmed) ? `${trimmed}xx` : trimmed
-}
-
-function statusColor(statusCode: number): string | undefined {
-  if (statusCode >= 500) return 'var(--status-5xx)'
-  if (statusCode >= 400) return 'var(--status-4xx)'
-  return undefined
 }
 
 function mergeChildren(fetched: Child[], live: Child[] | undefined): Child[] {
@@ -199,21 +190,20 @@ function useCopyFeedback(): [string | null, (label: string, text: string) => voi
 }
 
 function ErrorDetails({ error }: { error: SpanError }) {
-  const [editor, setEditor] = useStoredState<EditorChoice>('apiscope-editor', 'vscode', isEditorChoice)
+  const editor = usePreferences((state) => state.editor)
+  const setEditor = usePreferences((state) => state.setEditor)
   const stackLines = useMemo(() => (error.stack === undefined ? [] : parseStack(error.stack)), [error.stack])
   const heading = error.name !== undefined && error.name !== '' && !error.message.startsWith(error.name) ? `${error.name}: ${error.message}` : error.message
   return (
-    <section className="card error-card" data-testid="span-error">
-      <h3 className="mono" style={{ color: 'var(--status-5xx)' }}>
-        {heading}
-      </h3>
-      {error.digest !== undefined && <p className="metric">digest {error.digest}</p>}
+    <section className="callout" data-tone="error" data-testid="span-error">
+      <h3 className="callout-title">{heading}</h3>
+      {error.digest !== undefined && <p className="section-note">digest {error.digest}</p>}
       {stackLines.length > 0 && (
         <>
           <div className="toolbar">
-            <span className="metric">stack trace</span>
+            <span className="section-note">Your frames are bright, library frames are dim.</span>
             <label className="inline-label">
-              open in
+              Open in
               <select aria-label="editor for stack links" value={editor} onChange={(event) => setEditor(event.target.value as EditorChoice)}>
                 {EDITOR_CHOICES.map((choice) => (
                   <option key={choice} value={choice}>
@@ -223,7 +213,7 @@ function ErrorDetails({ error }: { error: SpanError }) {
               </select>
             </label>
           </div>
-          <pre className="mono stack" data-testid="stack-trace">
+          <pre className="glass code stack" data-testid="stack-trace">
             {stackLines.map((stackLine, index) => {
               const href = stackLine.location === null ? null : editorUrl(editor, stackLine.location)
               return (
@@ -267,29 +257,32 @@ function ReplayPanel({ span }: { span: Span }) {
 
   const durationDelta = result === null ? null : result.durationMs - span.timing.duration
   return (
-    <section className="card" data-testid="replay-panel">
+    <section data-testid="replay-panel" aria-labelledby="replay-heading">
+      <h3 id="replay-heading" className="section-title">
+        Send it again
+      </h3>
       <div className="toolbar">
         <label className="inline-label grow">
-          app url
+          App URL
           <input aria-label="app base url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
         </label>
-        <button className="primary" onClick={() => void replay()} disabled={replaying} data-testid="replay-button">
-          {replaying ? 'sending' : 'replay'}
+        <button type="button" className="key primary" onClick={() => void replay()} disabled={replaying} data-testid="replay-button">
+          {replaying ? 'Sending' : 'Replay'}
         </button>
-        <button onClick={() => copy('curl', curlCommand(request))} data-testid="copy-curl">
-          copy as cURL
+        <button type="button" className="key" onClick={() => copy('curl', curlCommand(request))} data-testid="copy-curl">
+          Copy as cURL
         </button>
-        <button onClick={() => copy('fetch', fetchSnippet(request))} data-testid="copy-fetch">
-          copy as fetch
+        <button type="button" className="key" onClick={() => copy('fetch', fetchSnippet(request))} data-testid="copy-fetch">
+          Copy as fetch
         </button>
         {copiedLabel !== null && (
-          <span className="metric" role="status">
+          <span className="section-note" role="status">
             {copiedLabel.endsWith('failed') ? copiedLabel : `${copiedLabel} copied`}
           </span>
         )}
       </div>
       {(request.omittedHeaders.length > 0 || request.bodyTruncated) && (
-        <p className="metric" style={{ color: 'var(--status-4xx)' }}>
+        <p className="note" data-tone="warn">
           {request.omittedHeaders.length > 0 && `left out redacted headers: ${request.omittedHeaders.join(', ')}. `}
           {request.bodyTruncated && 'the captured request body was truncated, the replay sends what was captured.'}
         </p>
@@ -301,17 +294,17 @@ function ReplayPanel({ span }: { span: Span }) {
       )}
       {result !== null && durationDelta !== null && (
         <div data-testid="replay-result">
-          <p className="metric">
-            replay →{' '}
-            <span style={{ color: statusColor(result.statusCode) }}>{result.statusCode}</span>
-            {result.statusCode !== span.statusCode && (
-              <span style={{ color: 'var(--status-4xx)' }}> (was {span.statusCode})</span>
-            )}{' '}
-            · {result.durationMs.toFixed(1)}ms ({durationDelta >= 0 ? '+' : ''}
-            {durationDelta.toFixed(1)}ms vs captured)
+          <p className="replay-summary">
+            Answered{' '}
+            <span className="figure" data-status={statusClass(result.statusCode)}>
+              {result.statusCode}
+            </span>
+            {result.statusCode !== span.statusCode && <span data-tone="warn"> (was {span.statusCode})</span>} in{' '}
+            <span className="figure">{formatMilliseconds(result.durationMs)}</span>,{' '}
+            <span className="figure">{formatMilliseconds(Math.abs(durationDelta))}</span> {durationDelta >= 0 ? 'slower' : 'faster'} than the captured request.
           </p>
           {result.body !== '' && (
-            <pre className="mono">
+            <pre className="glass code">
               {result.body}
               {result.bodyTruncated && '\n… truncated'}
             </pre>
@@ -333,13 +326,13 @@ function FilterControls({ query, onChange, methods, routePatterns }: FilterContr
   return (
     <div className="toolbar" data-testid="span-filters">
       <select aria-label="method filter" value={query.method ?? ''} onChange={(event) => onChange({ method: event.target.value })}>
-        <option value="">all methods</option>
+        <option value="">All methods</option>
         {methods.map((method) => (
           <option key={method}>{method}</option>
         ))}
       </select>
       <select aria-label="route filter" value={query.route ?? ''} onChange={(event) => onChange({ route: event.target.value })}>
-        <option value="">all routes</option>
+        <option value="">All routes</option>
         {routePatterns.map((pattern) => (
           <option key={pattern}>{pattern}</option>
         ))}
@@ -368,7 +361,7 @@ function FilterControls({ query, onChange, methods, routePatterns }: FilterContr
       />
       <label className="inline-label">
         <input type="checkbox" checked={query.errors === true} onChange={(event) => onChange({ errors: event.target.checked })} />
-        errors only
+        Errors only
       </label>
     </div>
   )
@@ -416,7 +409,11 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
   const lateChildren = useDashboardStore((state) => (spanId === null ? undefined : state.childSpansByParent[spanId]))
   const { navigate } = useHashRoute()
   const [detail, setDetail] = useState<SpanDetail | null>(null)
-  const [filters, setFilters] = useState<SpanQuery>({})
+  const [filters, setFilters] = useState<SpanQuery>(() => {
+    const prefill = useDashboardStore.getState().requestFilterPrefill
+    if (prefill !== null) useDashboardStore.getState().setRequestFilterPrefill(null)
+    return prefill ?? {}
+  })
   const [targetBaseUrl] = useStoredState(TARGET_BASE_URL_KEY, DEFAULT_TARGET_BASE_URL, isAnyString)
   const [clearError, setClearError] = useState<string | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
@@ -460,7 +457,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
   const visibleSpans = spans.slice(0, VISIBLE_ROW_LIMIT)
 
   const inspectorPathFor = (nextSpanId: string): string =>
-    loadRunId === null ? `/inspector/${nextSpanId}` : `/inspector/run/${loadRunId}/${nextSpanId}`
+    loadRunId === null ? `/requests/${nextSpanId}` : `/requests/run/${loadRunId}/${nextSpanId}`
 
   const selectedSpanIdRef = useRef(spanId)
   useEffect(() => {
@@ -500,7 +497,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
       await api.clearSpans()
       setDetail(null)
       setRefreshToken((token) => token + 1)
-      if (spanId !== null) navigate(loadRunId === null ? '/inspector' : `/inspector/run/${loadRunId}`)
+      if (spanId !== null) navigate(loadRunId === null ? '/requests' : `/requests/run/${loadRunId}`)
     } catch (error) {
       setClearError(error instanceof Error ? error.message : String(error))
     }
@@ -511,40 +508,46 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
   const detailChildren = detail === null ? [] : mergeChildren(detail.childSpans, lateChildren)
   const listLoading = useServer && server.spans === null
 
+  const countLabel = listLoading
+    ? 'Searching'
+    : spans.length > VISIBLE_ROW_LIMIT
+      ? `Showing ${VISIBLE_ROW_LIMIT} of ${spans.length}`
+      : `${spans.length} ${spans.length === 1 ? 'request' : 'requests'}`
+  const sourceLabel = useServer ? 'from storage' : paused ? 'paused' : 'live'
+
   return (
-    <div className="grid-2 inspector">
-      <section>
+    <div className="requests" data-has-detail={detail !== null}>
+      <section className="requests-list" aria-label="requests">
         {loadRunId !== null && (
-          <p className="metric" data-testid="load-run-filter">
-            filtered to load run {loadRunId}
+          <p className="note" data-testid="load-run-filter">
+            Showing requests sent by load run <span className="path">{loadRunId}</span>.{' '}
+            <a className="text-link" href={`#/load/${loadRunId}`}>
+              Back to the run
+            </a>
           </p>
         )}
         <FilterControls query={filters} onChange={updateFilters} methods={methods} routePatterns={routePatterns} />
         <div className="toolbar">
-          {loadRunId === null && (
-            <button onClick={() => setPaused(!paused)} data-testid="pause-toggle" aria-pressed={paused}>
-              {paused ? `resume${pausedCount > 0 ? ` (${pausedCount} new)` : ''}` : 'pause'}
-            </button>
-          )}
-          <a className="button-link" href={api.harUrl(serverQuery, targetBaseUrl)} download data-testid="export-har">
-            export HAR
-          </a>
-          <button onClick={() => void clearAll()} data-testid="clear-spans">
-            clear
-          </button>
-          {filtersActive && (
-            <button onClick={() => setFilters({})} data-testid="reset-filters">
-              reset filters
-            </button>
-          )}
-          <span className="metric" style={{ marginLeft: 'auto' }}>
-            {listLoading
-              ? 'searching'
-              : spans.length > VISIBLE_ROW_LIMIT
-                ? `showing ${VISIBLE_ROW_LIMIT} of ${spans.length}`
-                : `${spans.length} requests`}
-            {useServer ? ' · from storage' : paused ? ' · paused' : ' · live'}
+          <span className="list-count">
+            {countLabel}, <span data-source={sourceLabel}>{sourceLabel}</span>
           </span>
+          {filtersActive && (
+            <button type="button" className="text-button" onClick={() => setFilters({})} data-testid="reset-filters">
+              Reset filters
+            </button>
+          )}
+          <span className="toolbar-spacer" />
+          {loadRunId === null && (
+            <button type="button" className="key" onClick={() => setPaused(!paused)} data-testid="pause-toggle" aria-pressed={paused}>
+              {paused ? `Resume${pausedCount > 0 ? ` (${pausedCount} new)` : ''}` : 'Pause'}
+            </button>
+          )}
+          <a className="key" href={api.harUrl(serverQuery, targetBaseUrl)} download data-testid="export-har">
+            Export HAR
+          </a>
+          <button type="button" className="key" data-tone="danger" onClick={() => void clearAll()} data-testid="clear-spans">
+            Clear
+          </button>
         </div>
         {server.error !== null && (
           <div className="banner" data-kind="error" role="alert">
@@ -557,40 +560,41 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
           </div>
         )}
         {listLoading ? (
-          <div className="empty">loading requests</div>
+          <p className="ledger-note">Loading requests.</p>
         ) : spans.length === 0 ? (
-          <div className="empty">
-            {loadRunId !== null
-              ? 'no spans found for this run'
-              : filtersActive
-                ? 'no request matches these filters'
-                : 'no requests captured yet — send a request to your app'}
+          <div className="state-message state-message-small">
+            <h2>{loadRunId !== null ? 'No requests stored for this run' : filtersActive ? 'Nothing matches these filters' : 'No requests yet'}</h2>
+            <p>{filtersActive ? 'Loosen a filter or reset them all.' : 'Send a request to your app. It shows up here within a second.'}</p>
           </div>
         ) : (
           <div className="table-scroll" data-testid="table-scroll">
-            <table data-testid="span-list">
+            <table className="ledger-table request-table" data-testid="span-list">
               <thead>
                 <tr>
-                  <th>method</th>
-                  <th>path</th>
-                  <th className="num">status</th>
-                  <th className="num">duration</th>
+                  <th>Request</th>
+                  <th className="num">Status</th>
+                  <th className="num">Duration</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleSpans.map((span) => (
                   <tr
                     key={span.id}
+                    className="clickable-row"
                     data-selected={span.id === spanId}
+                    aria-selected={span.id === spanId}
                     onClick={() => navigate(inspectorPathFor(span.id))}
-                    style={{ cursor: 'pointer' }}
                   >
-                    <td className="mono">{span.method}</td>
-                    <td className="mono">{span.actualPath}</td>
-                    <td className="num" style={{ color: statusColor(span.statusCode) }}>
+                    <td>
+                      <a className="route-cell" href={`#${inspectorPathFor(span.id)}`} onClick={(event) => event.stopPropagation()}>
+                        <span className="method">{span.method}</span>
+                        <span className="path">{span.actualPath}</span>
+                      </a>
+                    </td>
+                    <td className="num" data-status={statusClass(span.statusCode)}>
                       {span.statusCode}
                     </td>
-                    <td className="num">{formatDuration(span.timing.duration)}</td>
+                    <td className="num">{formatMilliseconds(span.timing.duration)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -598,18 +602,35 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
           </div>
         )}
       </section>
-      <section>
+      <section className="requests-detail" aria-label="request detail">
         {detail === null ? (
-          <div className="empty">select a request (j/k to move)</div>
+          <div className="state-message state-message-small">
+            <h2>Pick a request</h2>
+            <p>
+              Click a row, or a mark on the scope. Use <kbd>j</kbd> and <kbd>k</kbd> to step through the list.
+            </p>
+          </div>
         ) : (
           <div className="inspector-detail">
-            <h2 className="mono" data-testid="span-detail-title">
-              {detail.span.method} {detail.span.actualPath} → {detail.span.statusCode}
-            </h2>
-            <p className="metric">
-              pattern {detail.span.routePattern ?? 'unmatched'} · {detail.span.framework}/{detail.span.runtime} ·{' '}
-              {formatDuration(detail.span.timing.duration)} · {new Date(detail.span.timing.start).toLocaleTimeString()}
-            </p>
+            <header className="detail-head">
+              <h2 className="detail-title" data-testid="span-detail-title">
+                <span className="method">{detail.span.method}</span> <span className="path">{detail.span.actualPath}</span>
+              </h2>
+              <p className="detail-lede">
+                Answered{' '}
+                <span className="figure" data-status={statusClass(detail.span.statusCode)}>
+                  {detail.span.statusCode}
+                </span>{' '}
+                after <span className="figure">{formatMilliseconds(detail.span.timing.duration)}</span> at{' '}
+                <span className="figure">{new Date(detail.span.timing.start).toLocaleTimeString()}</span>.{' '}
+                {detail.span.routePattern === null ? 'No route matched.' : (
+                  <>
+                    Matched <span className="path">{detail.span.routePattern}</span>
+                  </>
+                )}{' '}
+                on {detail.span.framework}, {detail.span.runtime}.
+              </p>
+            </header>
             {detail.span.error !== undefined && <ErrorDetails error={detail.span.error} />}
             <NPlusOneBanner groups={detail.nPlusOne} />
             <Waterfall span={detail.span} childSpans={detailChildren} />

@@ -1,8 +1,13 @@
 import { create } from 'zustand'
 import type { AppMetadata } from '@apiscope/core'
-import type { Child, DashboardApp, InsightsResponse, LoadProgress, RouteEntry, Span } from './types'
+import type { Child, DashboardApp, InsightsResponse, LoadProgress, RouteEntry, Span, SpanQuery } from './types'
 
-type InsightsGrouping = 'severity' | 'category' | 'route'
+export interface LoadPrefill {
+  method: string
+  path: string
+  p95MaxMs: number | null
+}
+
 
 const spanLimit = 2000
 
@@ -44,6 +49,10 @@ interface DashboardState {
   droppedTotal: number
   paused: boolean
   pausedBacklog: SpanBatch
+  loadPrefill: LoadPrefill | null
+  requestFilterPrefill: SpanQuery | null
+  setLoadPrefill(prefill: LoadPrefill | null): void
+  setRequestFilterPrefill(prefill: SpanQuery | null): void
   setPaused(paused: boolean): void
   clearSpans(): void
   hydrateApps(apps: DashboardApp[]): void
@@ -52,13 +61,11 @@ interface DashboardState {
   insightsLoading: boolean
   insightsError: string | null
   insightsDismissed: string[]
-  insightsGrouping: InsightsGrouping
   setInsights(response: InsightsResponse): void
   setInsightsLoading(loading: boolean): void
   setInsightsError(error: string | null): void
   dismissFinding(ruleId: string, routePattern: string | undefined): void
   restoreDismissed(): void
-  setInsightsGrouping(grouping: InsightsGrouping): void
   addSpans(spans: Span[], childSpans: Child[]): void
   setRoutes(appName: string, routes: RouteEntry[]): void
   refreshRoutes(routes: RouteEntry[]): void
@@ -78,6 +85,10 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   droppedTotal: 0,
   paused: false,
   pausedBacklog: { spans: [], childSpans: [] },
+  loadPrefill: null,
+  requestFilterPrefill: null,
+  setLoadPrefill: (prefill) => set({ loadPrefill: prefill }),
+  setRequestFilterPrefill: (prefill) => set({ requestFilterPrefill: prefill }),
   setPaused: (paused) =>
     set((state) => {
       if (paused) return { paused: true }
@@ -94,7 +105,6 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   insightsLoading: false,
   insightsError: null,
   insightsDismissed: [],
-  insightsGrouping: 'severity',
   setInsights: (response) => set({ insights: response, insightsError: null, insightsLoading: false }),
   setInsightsLoading: (loading) => set({ insightsLoading: loading }),
   setInsightsError: (error) => set({ insightsError: error, insightsLoading: false }),
@@ -106,7 +116,6 @@ export const useDashboardStore = create<DashboardState>((set) => ({
         : { insightsDismissed: [...state.insightsDismissed, key] }
     }),
   restoreDismissed: () => set({ insightsDismissed: [] }),
-  setInsightsGrouping: (grouping) => set({ insightsGrouping: grouping }),
   addSpans: (spans, childSpans) =>
     set((state) => {
       if (state.paused) {

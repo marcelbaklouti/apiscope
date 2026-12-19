@@ -1,24 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../lib/api'
+import { routeDetailPath, useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
+import { formatMilliseconds, statusClass } from '../lib/format'
 import { Sparkline } from '../components/Sparkline'
 import { MetricExplainer } from '../components/MetricExplainer'
-import type { RouteStatsEntry } from '../lib/types'
+import type { RouteEntry, RouteStatsEntry, Span } from '../lib/types'
 
-export function Routes() {
+const EXPLAIN = {
+  errors: 'Requests that returned a 5xx status. These are server-side failures, not client mistakes.',
+  p50: 'The typical request. Half are faster than this, half slower.',
+  p95: '1 in 20 requests is slower than this. Closer to what your worst-served users feel.',
+  p99: '1 in 100 requests is slower than this. The rare tail, often a cold cache or a missing index.',
+  nPlusOne: 'Requests on this route that ran the same database query many times in a loop.'
+}
+
+function useRouteStats(): RouteStatsEntry[] {
   const [stats, setStats] = useState<RouteStatsEntry[]>([])
-  const routes = useDashboardStore((state) => state.routes)
-  const spans = useDashboardStore((state) => state.spans)
+  const spanCount = useDashboardStore((state) => state.spans.length)
   const refreshRoutes = useDashboardStore((state) => state.refreshRoutes)
   useEffect(() => {
     void api.routeStats().then(setStats).catch(() => setStats([]))
     void api.routes().then(refreshRoutes).catch(() => {})
-  }, [spans.length, refreshRoutes])
-  if (routes.length === 0 && stats.length === 0) {
-    return <div className="empty">no routes registered yet</div>
-  }
-  const statsFor = (method: string, pattern: string) =>
-    stats.find((entry) => entry.method === method && entry.routePattern === pattern)
+  }, [spanCount, refreshRoutes])
+  return stats
+}
+
+function statsFor(stats: RouteStatsEntry[], method: string, pattern: string): RouteStatsEntry | undefined {
+  return stats.find((entry) => entry.method === method && entry.routePattern === pattern)
+}
+
+function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
+  const spans = useDashboardStore((state) => state.spans)
+  const { navigate } = useHashRoute()
+  const showApp = new Set(routes.map((route) => route.appName)).size > 1
   const durationsFor = (method: string, pattern: string) =>
     spans
       .filter((span) => span.method === method && span.routePattern === pattern)
@@ -27,67 +42,299 @@ export function Routes() {
       .reverse()
   return (
     <div className="table-scroll" data-testid="table-scroll">
-      <table>
+      <table className="ledger-table">
         <thead>
           <tr>
-            <th>method</th>
-            <th>pattern</th>
-            <th>app</th>
-            <th>source</th>
-            <th className="num">count</th>
+            <th>Route</th>
+            {showApp && <th>App</th>}
+            <th className="num">Requests</th>
             <th className="num">
-              <MetricExplainer label="errors" explanation="Requests that returned a 5xx status. These are server-side failures, not client mistakes.">
-                errors
+              <MetricExplainer label="server errors" explanation={EXPLAIN.errors}>
+                Failed
               </MetricExplainer>
             </th>
             <th className="num">
-              <MetricExplainer label="p50" explanation="The typical request. Half are faster than this, half slower.">
+              <MetricExplainer label="p50" explanation={EXPLAIN.p50}>
                 p50
               </MetricExplainer>
             </th>
             <th className="num">
-              <MetricExplainer label="p95" explanation="1 in 20 requests is slower than this. This is closer to what your worst-served users feel.">
+              <MetricExplainer label="p95" explanation={EXPLAIN.p95}>
                 p95
               </MetricExplainer>
             </th>
             <th className="num">
-              <MetricExplainer label="p99" explanation="1 in 100 requests is slower than this. The rare tail, often a cold cache or a missing index.">
+              <MetricExplainer label="p99" explanation={EXPLAIN.p99}>
                 p99
               </MetricExplainer>
             </th>
-            <th>trend</th>
-            <th>n+1</th>
+            <th>Last 40</th>
+            <th className="num">
+              <MetricExplainer label="n+1" explanation={EXPLAIN.nPlusOne}>
+                n+1
+              </MetricExplainer>
+            </th>
           </tr>
         </thead>
         <tbody>
-        {routes.map((route) => {
-          const routeStats = statsFor(route.method, route.pattern)
-          return (
-            <tr key={`${route.appName}-${route.method}-${route.pattern}`}>
-              <td className="mono">{route.method}</td>
-              <td className="mono">{route.pattern}</td>
-              <td>{route.appName}</td>
-              <td className="mono">{route.sourceFile ?? ''}</td>
-              <td className="num">{routeStats?.count ?? 0}</td>
-              <td className="num" style={{ color: (routeStats?.errorCount ?? 0) > 0 ? 'var(--status-5xx)' : undefined }}>{routeStats?.errorCount ?? 0}</td>
-              <td className="num">{routeStats === undefined ? '' : `${routeStats.p50.toFixed(1)}ms`}</td>
-              <td className="num">{routeStats === undefined ? '' : `${routeStats.p95.toFixed(1)}ms`}</td>
-              <td className="num">{routeStats === undefined ? '' : `${routeStats.p99.toFixed(1)}ms`}</td>
-              <td>
-                <Sparkline values={durationsFor(route.method, route.pattern)} />
-              </td>
-              <td data-testid="n-plus-one-indicator">
-                {route.nPlusOneRequests > 0 && (
-                  <span className="num" style={{ color: 'var(--status-4xx)' }}>
-                    {route.nPlusOneRequests}
-                  </span>
-                )}
-              </td>
-            </tr>
-          )
-        })}
+          {routes.map((route) => {
+            const routeStats = statsFor(stats, route.method, route.pattern)
+            const errorCount = routeStats?.errorCount ?? 0
+            const detailPath = routeDetailPath(route.method, route.pattern)
+            return (
+              <tr key={`${route.appName}-${route.method}-${route.pattern}`} className="clickable-row" onClick={() => navigate(detailPath)}>
+                <td>
+                  <a className="route-cell" href={`#${detailPath}`} onClick={(event) => event.stopPropagation()}>
+                    <span className="method">{route.method}</span>
+                    <span className="path">{route.pattern}</span>
+                  </a>
+                  {route.sourceFile !== undefined && <span className="route-source">{route.sourceFile}</span>}
+                </td>
+                {showApp && <td>{route.appName}</td>}
+                <td className="num">{routeStats?.count ?? 0}</td>
+                <td className="num" data-status={errorCount > 0 ? '5xx' : undefined}>
+                  {errorCount === 0 ? '' : errorCount}
+                </td>
+                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p50)}</td>
+                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p95)}</td>
+                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p99)}</td>
+                <td>
+                  <Sparkline values={durationsFor(route.method, route.pattern)} />
+                </td>
+                <td className="num" data-testid="n-plus-one-indicator" data-warn={route.nPlusOneRequests > 0}>
+                  {route.nPlusOneRequests > 0 ? route.nPlusOneRequests : ''}
+                </td>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+const HISTOGRAM_BUCKETS = 32
+
+interface HistogramScale {
+  minLog: number
+  maxLog: number
+}
+
+function histogramScale(durations: number[]): HistogramScale {
+  const positive = durations.map((duration) => Math.max(duration, 0.01))
+  const minLog = Math.log10(Math.min(...positive))
+  const maxLog = Math.log10(Math.max(...positive))
+  const padding = Math.max(0.15, (maxLog - minLog) * 0.04)
+  return { minLog: minLog - padding, maxLog: maxLog + padding }
+}
+
+function logShare(value: number, scale: HistogramScale): number {
+  return (Math.log10(Math.max(value, 0.01)) - scale.minLog) / (scale.maxLog - scale.minLog)
+}
+
+function decadeTicks(scale: HistogramScale): number[] {
+  const ticks: number[] = []
+  for (let exponent = Math.ceil(scale.minLog); exponent <= Math.floor(scale.maxLog); exponent += 1) {
+    for (const multiplier of [1, 3]) {
+      const value = multiplier * 10 ** exponent
+      const share = (Math.log10(value) - scale.minLog) / (scale.maxLog - scale.minLog)
+      if (share >= 0.04 && share <= 0.94) ticks.push(value)
+    }
+  }
+  return ticks
+}
+
+function LatencyHistogram({ spans, p95 }: { spans: Span[]; p95: number | null }): ReactNode {
+  const histogram = useMemo(() => {
+    if (spans.length === 0) return null
+    const scale = histogramScale(spans.map((span) => span.timing.duration))
+    const counts = new Array<number>(HISTOGRAM_BUCKETS).fill(0)
+    const errors = new Array<number>(HISTOGRAM_BUCKETS).fill(0)
+    for (const span of spans) {
+      const index = Math.min(HISTOGRAM_BUCKETS - 1, Math.max(0, Math.floor(logShare(span.timing.duration, scale) * HISTOGRAM_BUCKETS)))
+      counts[index] = (counts[index] ?? 0) + 1
+      if (statusClass(span.statusCode) === '5xx') errors[index] = (errors[index] ?? 0) + 1
+    }
+    return { scale, counts, errors }
+  }, [spans])
+  if (histogram === null) return <p className="ledger-note">No requests for this route are stored yet.</p>
+  const tallest = Math.max(1, ...histogram.counts)
+  const p95Share = p95 === null ? null : logShare(p95, histogram.scale)
+  return (
+    <figure className="glass histogram" data-testid="route-histogram">
+      <div className="histogram-plot">
+        <div className="histogram-bars" role="img" aria-label={`latency distribution of ${spans.length} requests`}>
+          {histogram.counts.map((count, index) => {
+            const errorCount = histogram.errors[index] ?? 0
+            return (
+              <span key={index} className="histogram-bar" style={{ height: count === 0 ? 0 : `${Math.max((count / tallest) * 100, 2)}%` }}>
+                {errorCount > 0 && <span className="histogram-errors" style={{ height: `${(errorCount / count) * 100}%` }} />}
+              </span>
+            )
+          })}
+        </div>
+        {p95Share !== null && p95Share >= 0 && p95Share <= 1 && p95 !== null && (
+          <span className="histogram-marker" style={{ left: `${p95Share * 100}%` }}>
+            <span className="histogram-marker-label">p95 {formatMilliseconds(p95)}</span>
+          </span>
+        )}
+      </div>
+      <figcaption className="histogram-axis">
+        {decadeTicks(histogram.scale).map((tick) => (
+          <span key={tick} style={{ left: `${logShare(tick, histogram.scale) * 100}%` }}>
+            {formatMilliseconds(tick)}
+          </span>
+        ))}
+      </figcaption>
+    </figure>
+  )
+}
+
+function RouteDetail({ method, pattern, routes, stats }: { method: string; pattern: string; routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
+  const { navigate } = useHashRoute()
+  const setLoadPrefill = useDashboardStore((state) => state.setLoadPrefill)
+  const setRequestFilterPrefill = useDashboardStore((state) => state.setRequestFilterPrefill)
+  const [spans, setSpans] = useState<Span[] | null>(null)
+  const route = routes.find((entry) => entry.method === method && entry.pattern === pattern)
+  const routeStats = statsFor(stats, method, pattern)
+  const statsCount = routeStats?.count ?? 0
+
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .searchSpans({ method, route: pattern })
+      .then((result) => {
+        if (!cancelled) setSpans(result)
+      })
+      .catch(() => {
+        if (!cancelled) setSpans([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [method, pattern, statsCount])
+
+  const slowest = useMemo(() => [...(spans ?? [])].sort((first, second) => second.timing.duration - first.timing.duration).slice(0, 8), [spans])
+  const samplePath = spans?.[0]?.actualPath ?? pattern
+
+  const loadTest = () => {
+    setLoadPrefill({ method, path: samplePath, p95MaxMs: routeStats === undefined ? null : Math.ceil(routeStats.p95 * 1.5) })
+    navigate('/load')
+  }
+  const showRequests = () => {
+    setRequestFilterPrefill({ method, route: pattern })
+    navigate('/requests')
+  }
+
+  const failed = routeStats?.errorCount ?? 0
+  const total = routeStats?.count ?? 0
+
+  return (
+    <div className="route-detail" data-testid="route-detail">
+      <a className="back-link" href="#/routes">
+        All routes
+      </a>
+      <header className="detail-head">
+        <h1 className="detail-title">
+          <span className="method">{method}</span> <span className="path">{pattern}</span>
+        </h1>
+        <p className="detail-lede">
+          {route !== undefined && (
+            <>
+              Served by {route.appName}
+              {route.sourceFile !== undefined && (
+                <>
+                  {' '}
+                  from <span className="path">{route.sourceFile}</span>
+                </>
+              )}
+              .{' '}
+            </>
+          )}
+          {routeStats === undefined ? (
+            <>No requests stored for this route yet.</>
+          ) : (
+            <>
+              <span className="figure">{total}</span> {total === 1 ? 'request' : 'requests'} stored
+              {failed > 0 ? (
+                <>
+                  , <span className="figure" data-status="5xx">{failed}</span> of them failed with a server error
+                </>
+              ) : null}
+              . Half finished under <span className="figure">{formatMilliseconds(routeStats.p50)}</span>, one in twenty took longer than{' '}
+              <span className="figure">{formatMilliseconds(routeStats.p95)}</span>, one in a hundred longer than{' '}
+              <span className="figure">{formatMilliseconds(routeStats.p99)}</span>.
+            </>
+          )}
+        </p>
+        {route !== undefined && route.nPlusOneRequests > 0 && (
+          <p className="detail-warning">
+            {route.nPlusOneRequests} {route.nPlusOneRequests === 1 ? 'request' : 'requests'} ran the same database query in a loop.
+          </p>
+        )}
+        <div className="detail-actions">
+          <button type="button" className="key primary" onClick={loadTest} data-testid="load-test-route">
+            Load test this route
+          </button>
+          <button type="button" className="key" onClick={showRequests} data-testid="route-requests">
+            Show its requests
+          </button>
+        </div>
+      </header>
+      <div className="split">
+        <section aria-labelledby="distribution-heading">
+          <h2 id="distribution-heading" className="section-title">
+            Spread of durations
+          </h2>
+          {spans === null ? <p className="ledger-note">Loading requests.</p> : <LatencyHistogram spans={spans} p95={routeStats?.p95 ?? null} />}
+        </section>
+        <section aria-labelledby="slowest-heading">
+          <h2 id="slowest-heading" className="section-title">
+            Slowest requests
+          </h2>
+          {slowest.length === 0 ? (
+            <p className="ledger-note">{spans === null ? 'Loading requests.' : 'None stored yet.'}</p>
+          ) : (
+            <ol className="ledger-list" data-testid="route-slowest">
+              {slowest.map((span) => (
+                <li key={span.id}>
+                  <a className="ledger-link ledger-row" href={`#/requests/${span.id}`}>
+                    <span className="path">{span.actualPath}</span>
+                    <span className="figure" data-status={statusClass(span.statusCode)}>
+                      {span.statusCode}
+                    </span>
+                    <span className="figure">{formatMilliseconds(span.timing.duration)}</span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}
+
+export function Routes({ selectedMethod, selectedPattern }: { selectedMethod: string | null; selectedPattern: string | null }): ReactNode {
+  const routes = useDashboardStore((state) => state.routes)
+  const stats = useRouteStats()
+  if (selectedMethod !== null && selectedPattern !== null) {
+    return <RouteDetail method={selectedMethod} pattern={selectedPattern} routes={routes} stats={stats} />
+  }
+  if (routes.length === 0 && stats.length === 0) {
+    return (
+      <div className="state-message">
+        <h1 className="verdict-headline">No routes yet</h1>
+        <p className="verdict-lede">Routes show up here as soon as an adapter connects and reports the routes your app registered.</p>
+      </div>
+    )
+  }
+  return (
+    <div className="area-stack">
+      <h1 className="area-title">
+        {routes.length} {routes.length === 1 ? 'route' : 'routes'}
+      </h1>
+      <RouteTable routes={routes} stats={stats} />
     </div>
   )
 }

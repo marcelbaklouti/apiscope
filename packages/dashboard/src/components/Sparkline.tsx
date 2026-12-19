@@ -12,7 +12,7 @@ export function Sparkline({ values }: { values: number[] }) {
     context.clearRect(0, 0, width, height)
     if (values.length < 2) return
     const max = Math.max(...values, 1)
-    context.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--text-dim')
+    context.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--text-3')
     context.beginPath()
     values.forEach((value, index) => {
       const x = (index / (values.length - 1)) * (width - 2) + 1
@@ -22,5 +22,5 @@ export function Sparkline({ values }: { values: number[] }) {
     })
     context.stroke()
   }, [values])
-  return <canvas ref={canvasRef} width={90} height={20} aria-hidden="true" />
+  return <canvas ref={canvasRef} width={96} height={18} className="sparkline" aria-hidden="true" />
 }

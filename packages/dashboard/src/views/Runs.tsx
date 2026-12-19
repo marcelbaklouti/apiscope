@@ -1,58 +1,79 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '../lib/api'
-import { Link } from '../lib/router'
+import { formatMilliseconds, statusClass } from '../lib/format'
 import type { RunDetail, RunSummary } from '../lib/types'
 
 function formatAssertionValue(name: string, value: number): string {
   if (name.endsWith('errorRateMax')) return `${(value * 100).toFixed(2)}%`
   if (name.endsWith('achievedRpsMin')) return `${value.toFixed(1)} rps`
   if (name.endsWith(' requests')) return String(value)
-  return `${value.toFixed(1)}ms`
+  return formatMilliseconds(value)
 }
 
-function LatencyTable({ detail }: { detail: RunDetail }) {
+const ASSERTION_LABELS: Record<string, string> = {
+  p50MaxMs: 'p50 at most',
+  p95MaxMs: 'p95 at most',
+  p99MaxMs: 'p99 at most',
+  errorRateMax: 'Error rate at most',
+  achievedRpsMin: 'Rate at least',
+  requests: 'Received requests'
+}
+
+function describeAssertion(name: string): { target: string | null; check: string } {
+  const separator = name.lastIndexOf(' ')
+  const key = separator === -1 ? name : name.slice(separator + 1)
+  const target = separator === -1 ? null : name.slice(0, separator)
+  return { target, check: ASSERTION_LABELS[key] ?? key }
+}
+
+function verdictOf(detail: RunDetail): { label: string; tone: 'pass' | 'fail' | 'warn' | 'neutral' } {
+  if (detail.result.aborted) return { label: 'was aborted', tone: 'fail' }
+  const outcomes = detail.assertionOutcomes ?? []
+  const failed = outcomes.filter((outcome) => !outcome.passed).length
+  if (failed > 0) return { label: `broke ${failed} of ${outcomes.length} ${outcomes.length === 1 ? 'budget' : 'budgets'}`, tone: 'fail' }
+  if (detail.result.degraded) return { label: 'finished, but the load generator fell behind', tone: 'warn' }
+  if (outcomes.length > 0) return { label: `stayed within ${outcomes.length === 1 ? 'its budget' : `all ${outcomes.length} budgets`}`, tone: 'pass' }
+  return { label: 'finished', tone: 'neutral' }
+}
+
+function PercentileLadder({ detail }: { detail: RunDetail }): ReactNode {
   const { latency } = detail.result
   const rows: Array<[string, number]> = [
     ['p50', latency.p50],
     ['p90', latency.p90],
     ['p95', latency.p95],
     ['p99', latency.p99],
-    ['p999', latency.p999],
-    ['mean', latency.mean],
+    ['p99.9', latency.p999],
     ['max', latency.max]
   ]
+  const budget = detail.assertions?.p95MaxMs ?? null
+  const ceiling = Math.max(latency.max, budget ?? 0, 0.001)
   return (
-    <table>
-      <tbody>
-        {rows.map(([label, value]) => (
-          <tr key={label}>
-            <td>{label}</td>
-            <td className="num">{value.toFixed(1)}ms</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="glass ladder" data-testid="run-latency">
+      {rows.map(([label, value]) => (
+        <div className="ladder-row" key={label}>
+          <span className="ladder-label">{label}</span>
+          <span className="ladder-track">
+            <span className="ladder-bar" style={{ width: `${Math.max((value / ceiling) * 100, 0.5)}%` }} />
+            {budget !== null && label === 'p95' && (
+              <span className="ladder-budget" style={{ left: `${(budget / ceiling) * 100}%` }}>
+                <span className="ladder-budget-label">budget {formatMilliseconds(budget)}</span>
+              </span>
+            )}
+          </span>
+          <span className="figure">{formatMilliseconds(value)}</span>
+        </div>
+      ))}
+      <p className="ladder-note">
+        Mean <span className="figure">{formatMilliseconds(latency.mean)}</span>
+      </p>
+    </div>
   )
 }
 
-export function Runs({ runId }: { runId: string | null }) {
-  const [runs, setRuns] = useState<RunSummary[]>([])
-  const [detail, setDetail] = useState<RunDetail | null>(null)
+function Comparison({ detail, runs }: { detail: RunDetail; runs: RunSummary[] }): ReactNode {
   const [compareId, setCompareId] = useState('')
   const [compare, setCompare] = useState<RunDetail | null>(null)
-
-  useEffect(() => {
-    void api.runs().then(setRuns).catch(() => setRuns([]))
-  }, [runId])
-
-  useEffect(() => {
-    if (runId === null) {
-      setDetail(null)
-      return
-    }
-    void api.runById(runId).then(setDetail).catch(() => setDetail(null))
-  }, [runId])
-
   useEffect(() => {
     if (compareId === '') {
       setCompare(null)
@@ -60,172 +81,220 @@ export function Runs({ runId }: { runId: string | null }) {
     }
     void api.runById(compareId).then(setCompare).catch(() => setCompare(null))
   }, [compareId])
-
-  if (runs.length === 0) return <div className="empty">no load runs yet — start one in the load view</div>
-
+  const others = runs.filter((run) => run.id !== detail.id)
+  if (others.length === 0) return null
   return (
-    <div className="grid-2">
-      <section>
-        <table>
+    <section aria-labelledby="compare-heading">
+      <div className="section-title-row">
+        <h2 id="compare-heading" className="section-title">
+          Compare with another run
+        </h2>
+        <select aria-label="run to compare with" value={compareId} onChange={(event) => setCompareId(event.target.value)}>
+          <option value="">Pick a run</option>
+          {others.map((run) => (
+            <option key={run.id} value={run.id}>
+              {run.name}, {new Date(run.startedAt).toLocaleTimeString()}
+            </option>
+          ))}
+        </select>
+      </div>
+      {compare !== null && (
+        <table className="ledger-table">
           <thead>
             <tr>
-              <th>name</th>
-              <th className="num">started</th>
+              <th></th>
+              <th className="num">This run</th>
+              <th className="num">{compare.name}</th>
+              <th className="num">Change</th>
             </tr>
           </thead>
           <tbody>
-            {runs.map((run) => (
-              <tr key={run.id} data-selected={run.id === runId}>
-                <td>
-                  <Link to={`/runs/${run.id}`}>{run.name}</Link>
-                </td>
-                <td className="num">{new Date(run.startedAt).toLocaleTimeString()}</td>
-              </tr>
-            ))}
+            {(['p50', 'p95', 'p99'] as const).map((quantileName) => {
+              const delta = detail.result.latency[quantileName] - compare.result.latency[quantileName]
+              return (
+                <tr key={quantileName}>
+                  <td>{quantileName}</td>
+                  <td className="num">{formatMilliseconds(detail.result.latency[quantileName])}</td>
+                  <td className="num">{formatMilliseconds(compare.result.latency[quantileName])}</td>
+                  <td className="num" data-status={delta > 0 ? '5xx' : '2xx'}>
+                    {delta > 0 ? 'slower by ' : 'faster by '}
+                    {formatMilliseconds(Math.abs(delta))}
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
-      </section>
-      <section>
-        {detail === null ? (
-          <div className="empty">select a run</div>
-        ) : (
-          <div>
-            <h2>
-              {detail.name}
-              {detail.result.aborted && (
-                <span className="metric" style={{ color: 'var(--status-5xx)', marginLeft: 8 }}>
-                  aborted
-                </span>
-              )}
-              {detail.result.degraded && (
-                <span className="metric" style={{ color: 'var(--status-4xx)', marginLeft: 8 }}>
-                  degraded
-                </span>
-              )}
-            </h2>
-            <p className="metric">
-              {detail.result.totalRequests} requests · {(detail.result.errorRate * 100).toFixed(2)}% errors ·{' '}
-              {detail.result.achievedRps.toFixed(1)} rps achieved
-              {detail.result.targetRps !== null && ` of ${detail.result.targetRps} target`}
-            </p>
-            <p className="metric">
-              <Link to={`/inspector/run/${detail.result.runId}`} data-testid="view-run-spans">
-                view spans from this run
-              </Link>
-            </p>
-            <p className="metric">
-              worker health: event loop lag p99 {detail.result.workerHealth.eventLoopLagP99Ms.toFixed(1)}ms · schedule
-              deviation max {detail.result.workerHealth.maxScheduleDeviationMs.toFixed(1)}ms
-            </p>
-            <LatencyTable detail={detail} />
-            {(detail.assertionOutcomes ?? []).length > 0 && (
-              <>
-                <h3>budgets</h3>
-                <table data-testid="run-assertions">
-                  <thead>
-                    <tr>
-                      <th>check</th>
-                      <th className="num">limit</th>
-                      <th className="num">actual</th>
-                      <th className="num">result</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(detail.assertionOutcomes ?? []).map((outcome) => (
-                      <tr key={outcome.name}>
-                        <td className="mono">{outcome.name}</td>
-                        <td className="num">{formatAssertionValue(outcome.name, outcome.limit)}</td>
-                        <td className="num">{formatAssertionValue(outcome.name, outcome.actual)}</td>
-                        <td className="num" style={{ color: outcome.passed ? 'var(--status-2xx)' : 'var(--status-5xx)' }}>
-                          {outcome.passed ? 'pass' : 'fail'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-            <h3>status codes</h3>
-            <p className="metric" data-testid="run-status-distribution">
-              {Object.entries(detail.result.statusDistribution)
-                .map(([status, count]) => `${status}: ${count}`)
-                .join(' · ') || 'none'}
-              {detail.result.transportErrorCount > 0 && ` · ${detail.result.transportErrorCount} connection errors`}
-              {detail.result.unexpectedStatusCount > 0 && ` · ${detail.result.unexpectedStatusCount} unexpected status`}
-            </p>
-            <h3>per target</h3>
-            <table data-testid="run-per-target">
+      )}
+    </section>
+  )
+}
+
+export function Runs({ runId }: { runId: string }) {
+  const [runs, setRuns] = useState<RunSummary[]>([])
+  const [detail, setDetail] = useState<RunDetail | null | undefined>(undefined)
+
+  useEffect(() => {
+    void api.runs().then(setRuns).catch(() => setRuns([]))
+    setDetail(undefined)
+    void api.runById(runId).then(setDetail).catch(() => setDetail(null))
+  }, [runId])
+
+  if (detail === undefined) return <p className="ledger-note">Loading the run.</p>
+  if (detail === null) {
+    return (
+      <div className="state-message">
+        <h1 className="verdict-headline">This run is gone</h1>
+        <p className="verdict-lede">
+          It was stored in a collector database that no longer has it. <a className="text-link" href="#/load">Go back to load tests</a>
+        </p>
+      </div>
+    )
+  }
+
+  const verdict = verdictOf(detail)
+  const outcomes = detail.assertionOutcomes ?? []
+  const statusEntries = Object.entries(detail.result.statusDistribution)
+
+  return (
+    <div className="area-stack" data-testid="run-detail">
+      <a className="back-link" href="#/load">
+        Load tests
+      </a>
+      <header className="detail-head">
+        <h1 className="detail-title">
+          {detail.name} <span data-tone={verdict.tone}>{verdict.label}</span>
+        </h1>
+        <p className="detail-lede">
+          Started {new Date(detail.startedAt).toLocaleString()}. Sent <span className="figure">{detail.result.totalRequests.toLocaleString()}</span> requests at{' '}
+          <span className="figure">{detail.result.achievedRps.toFixed(1)}</span>
+          {detail.result.targetRps !== null && (
+            <>
+              {' '}
+              of the planned <span className="figure">{detail.result.targetRps}</span>
+            </>
+          )}{' '}
+          per second.{' '}
+          {detail.result.errorRate > 0 ? (
+            <>
+              <span className="figure" data-status="5xx">
+                {(detail.result.errorRate * 100).toFixed(2)}%
+              </span>{' '}
+              of them failed.
+            </>
+          ) : (
+            <>None failed.</>
+          )}{' '}
+          One in twenty took longer than <span className="figure">{formatMilliseconds(detail.result.latency.p95)}</span>.
+        </p>
+        <p className="detail-footnote">
+          Generator health: event loop lag p99 <span className="figure">{formatMilliseconds(detail.result.workerHealth.eventLoopLagP99Ms)}</span>, largest send delay{' '}
+          <span className="figure">{formatMilliseconds(detail.result.workerHealth.maxScheduleDeviationMs)}</span>.
+        </p>
+        <div className="detail-actions">
+          <a className="key" href={`#/requests/run/${detail.result.runId}`} data-testid="view-run-spans">
+            Show the requests of this run
+          </a>
+        </div>
+      </header>
+      <div className="split">
+        <section aria-labelledby="latency-heading">
+          <h2 id="latency-heading" className="section-title">
+            Latency by percentile
+          </h2>
+          <PercentileLadder detail={detail} />
+        </section>
+        <section aria-labelledby="budget-heading">
+          <h2 id="budget-heading" className="section-title">
+            Budgets
+          </h2>
+          {outcomes.length === 0 ? (
+            <p className="ledger-note">This run had no budgets. Add a p95 budget to the scenario so CI fails when the route gets slower.</p>
+          ) : (
+            <table className="ledger-table" data-testid="run-assertions">
               <thead>
                 <tr>
-                  <th>target</th>
-                  <th className="num">requests</th>
-                  <th className="num">errors</th>
-                  <th className="num">p50</th>
-                  <th className="num">p95</th>
-                  <th className="num">p99</th>
+                  <th>Budget</th>
+                  <th className="num">Limit</th>
+                  <th className="num">Actual</th>
+                  <th className="num">Result</th>
                 </tr>
               </thead>
               <tbody>
-                {detail.result.perTarget.map((target) => (
-                  <tr key={target.label}>
-                    <td className="mono">{target.label}</td>
-                    <td className="num">{target.count}</td>
-                    <td className="num" style={{ color: target.errorRate > 0 ? 'var(--status-5xx)' : undefined }}>
-                      {((target.errorRate ?? 0) * 100).toFixed(2)}%
+                {outcomes.map((outcome) => (
+                  <tr key={outcome.name}>
+                    <td>
+                      {describeAssertion(outcome.name).check}
+                      {describeAssertion(outcome.name).target !== null && <span className="route-source">{describeAssertion(outcome.name).target}</span>}
                     </td>
-                    <td className="num">{(target.p50 ?? 0).toFixed(1)}ms</td>
-                    <td className="num">{target.p95.toFixed(1)}ms</td>
-                    <td className="num">{(target.p99 ?? 0).toFixed(1)}ms</td>
+                    <td className="num">{formatAssertionValue(outcome.name, outcome.limit)}</td>
+                    <td className="num">{formatAssertionValue(outcome.name, outcome.actual)}</td>
+                    <td className="num" data-status={outcome.passed ? '2xx' : '5xx'}>
+                      {outcome.passed ? 'kept' : 'broken'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <h3>compare with</h3>
-            <select value={compareId} onChange={(event) => setCompareId(event.target.value)}>
-              <option value="">none</option>
-              {runs
-                .filter((run) => run.id !== detail.id)
-                .map((run) => (
-                  <option key={run.id} value={run.id}>
-                    {run.name} {new Date(run.startedAt).toLocaleTimeString()}
-                  </option>
-                ))}
-            </select>
-            {compare !== null && (
-              <table>
-                <thead>
-                  <tr>
-                    <th></th>
-                    <th className="num">{detail.name}</th>
-                    <th className="num">{compare.name}</th>
-                    <th className="num">delta</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(['p50', 'p95', 'p99'] as const).map((quantile) => (
-                    <tr key={quantile}>
-                      <td>{quantile}</td>
-                      <td className="num">{detail.result.latency[quantile].toFixed(1)}ms</td>
-                      <td className="num">{compare.result.latency[quantile].toFixed(1)}ms</td>
-                      <td
-                        className="num"
-                        style={{
-                          color:
-                            detail.result.latency[quantile] > compare.result.latency[quantile]
-                              ? 'var(--status-5xx)'
-                              : 'var(--status-2xx)'
-                        }}
-                      >
-                        {(detail.result.latency[quantile] - compare.result.latency[quantile]).toFixed(1)}ms
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          )}
+          <h3 className="section-title section-gap">Responses</h3>
+          <ul className="tally" data-testid="run-status-distribution">
+            {statusEntries.length === 0 && <li>No responses.</li>}
+            {statusEntries.map(([status, count]) => (
+              <li key={status}>
+                <span className="figure" data-status={statusClass(Number(status))}>
+                  {status}
+                </span>{' '}
+                <span className="figure">{count}</span>
+              </li>
+            ))}
+            {detail.result.transportErrorCount > 0 && (
+              <li data-tone="fail">
+                <span className="figure">{detail.result.transportErrorCount}</span> connection errors
+              </li>
             )}
-          </div>
-        )}
+            {detail.result.unexpectedStatusCount > 0 && (
+              <li data-tone="warn">
+                <span className="figure">{detail.result.unexpectedStatusCount}</span> with an unexpected status
+              </li>
+            )}
+          </ul>
+        </section>
+      </div>
+      <section aria-labelledby="targets-heading">
+        <h2 id="targets-heading" className="section-title">
+          Per target
+        </h2>
+        <div className="table-scroll">
+          <table className="ledger-table" data-testid="run-per-target">
+            <thead>
+              <tr>
+                <th>Target</th>
+                <th className="num">Requests</th>
+                <th className="num">Errors</th>
+                <th className="num">p50</th>
+                <th className="num">p95</th>
+                <th className="num">p99</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.result.perTarget.map((target) => (
+                <tr key={target.label}>
+                  <td className="path">{target.label}</td>
+                  <td className="num">{target.count}</td>
+                  <td className="num" data-status={(target.errorRate ?? 0) > 0 ? '5xx' : undefined}>
+                    {((target.errorRate ?? 0) * 100).toFixed(2)}%
+                  </td>
+                  <td className="num">{formatMilliseconds(target.p50 ?? 0)}</td>
+                  <td className="num">{formatMilliseconds(target.p95)}</td>
+                  <td className="num">{formatMilliseconds(target.p99 ?? 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
+      <Comparison detail={detail} runs={runs} />
     </div>
   )
 }

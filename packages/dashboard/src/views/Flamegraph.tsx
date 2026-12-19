@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { useDashboardStore } from '../lib/store'
+import { formatMilliseconds } from '../lib/format'
 import type { FlameNode, StoredProfile } from '../lib/types'
 
 interface PositionedFrame {
@@ -69,22 +70,14 @@ function FlameRow({
       }}
       onMouseEnter={() => onHover(frame)}
       onMouseLeave={() => onHover(null)}
+      className="flame-frame"
+      data-root={frame.depth === 0}
+      title={frame.node.name}
       style={{
-        position: 'absolute',
         left: `${frame.start * 100}%`,
         width: `${widthPercent}%`,
         top: frame.depth * FRAME_ROW_HEIGHT,
-        height: FRAME_ROW_HEIGHT - 1,
-        background: frame.depth === 0 ? 'var(--text-dim)' : 'var(--bg-raised)',
-        border: '1px solid var(--border)',
-        overflow: 'hidden',
-        whiteSpace: 'nowrap',
-        textOverflow: 'ellipsis',
-        padding: '0 4px',
-        fontSize: 'var(--text-2xs)',
-        lineHeight: `${FRAME_ROW_HEIGHT - 3}px`,
-        cursor: 'pointer',
-        boxSizing: 'border-box'
+        height: FRAME_ROW_HEIGHT - 2
       }}
     >
       {frame.node.name}
@@ -96,17 +89,11 @@ function FrameReadout({ frame, rootValue }: { frame: PositionedFrame; rootValue:
   const selfMicros = frame.node.value - frame.node.children.reduce((sum, child) => sum + child.value, 0)
   const totalPercent = (frame.node.value / Math.max(rootValue, 1)) * 100
   return (
-    <div className="card" data-testid="flamegraph-readout" style={{ marginBottom: 8 }}>
-      <p className="mono" style={{ margin: 0, fontWeight: 600 }}>
-        {frame.node.name}
-      </p>
-      <p className="metric" style={{ margin: '4px 0 0' }}>
-        {frame.node.file === '' ? 'native' : `${frame.node.file}:${frame.node.line}`}
-      </p>
-      <p className="metric" style={{ margin: '4px 0 0' }}>
-        self {(selfMicros / 1000).toFixed(2)}ms · total {(frame.node.value / 1000).toFixed(2)}ms ({totalPercent.toFixed(1)}%)
-      </p>
-    </div>
+    <p className="flame-readout" data-testid="flamegraph-readout">
+      <span className="path">{frame.node.name}</span> in <span className="path">{frame.node.file === '' ? 'native code' : `${frame.node.file}:${frame.node.line}`}</span> spent{' '}
+      <span className="figure">{formatMilliseconds(selfMicros / 1000)}</span> in itself and <span className="figure">{formatMilliseconds(frame.node.value / 1000)}</span> including what it
+      called, <span className="figure">{totalPercent.toFixed(1)}%</span> of the view.
+    </p>
   )
 }
 
@@ -168,6 +155,7 @@ export function Flamegraph() {
   }, [profile, zoomPath])
 
   const frames = useMemo(() => (zoomedRoot === null ? [] : layoutFrames(zoomedRoot)), [zoomedRoot])
+  const readoutFrame = hovered ?? frames[0]
   const maxDepth = frames.reduce((max, frame) => Math.max(max, frame.depth), 0)
 
   const framePath = (frame: PositionedFrame): number[] => {
@@ -177,78 +165,63 @@ export function Flamegraph() {
   }
 
   return (
-    <div>
-      <section className="card" style={{ marginBottom: 12 }}>
-        <h2>capture cpu profile</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <label>
-            app
-            <select value={appName} onChange={(event) => setAppName(event.target.value)}>
-              {apps.length === 0 && <option value="">no apps connected</option>}
-              {apps.map((app) => (
-                <option key={app.name} value={app.name}>
-                  {app.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            duration ms
-            <input
-              type="number"
-              min={100}
-              max={5000}
-              value={durationMs}
-              onChange={(event) => setDurationMs(Number(event.target.value))}
-            />
-          </label>
-          <button
-            className="primary"
-            onClick={() => void capture()}
-            disabled={capturing || appName === ''}
-            data-testid="capture-profile"
-          >
-            {capturing ? 'capturing…' : 'capture'}
-          </button>
-          {profile !== null && (
-            <a href={api.profilePprofUrl(profile.id)} download data-testid="download-pprof">
-              <button type="button">download pprof</button>
-            </a>
-          )}
-        </div>
-        {error !== null && (
-          <div className="banner" data-kind="error" style={{ marginTop: 8 }}>
-            {error}
-          </div>
-        )}
-      </section>
-      {profile === null ? (
-        <div className="empty">
-          {capturing ? 'capturing on-cpu samples from the running app' : 'capture a profile to see the flame tree'}
-        </div>
-      ) : (
-        <section className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <h2 style={{ margin: 0 }}>{profile.appName}</h2>
-            {zoomPath.length > 0 && (
-              <button onClick={() => setZoomPath([])} data-testid="flamegraph-reset-zoom">
-                reset zoom
-              </button>
-            )}
-          </div>
-          {hovered !== null && zoomedRoot !== null && <FrameReadout frame={hovered} rootValue={zoomedRoot.value} />}
-          <div
-            data-testid="flamegraph-tree"
-            style={{ position: 'relative', height: (maxDepth + 1) * FRAME_ROW_HEIGHT, marginTop: 8 }}
-          >
-            {frames.map((frame, index) => (
-              <FlameRow
-                key={index}
-                frame={frame}
-                onHover={setHovered}
-                onZoom={() => setZoomPath(framePath(frame))}
-              />
+    <div className="area-stack">
+      <div className="sentence-form">
+        <p>
+          Sample the CPU of{' '}
+          <select className="blank" aria-label="app" value={appName} onChange={(event) => setAppName(event.target.value)} style={{ width: `${Math.max(12, appName.length + 4)}ch` }}>
+            {apps.length === 0 && <option value="">no connected app</option>}
+            {apps.map((app) => (
+              <option key={app.name} value={app.name}>
+                {app.name}
+              </option>
             ))}
+          </select>{' '}
+          for{' '}
+          <input
+            className="blank"
+            aria-label="duration in milliseconds"
+            type="number"
+            min={100}
+            max={5000}
+            value={durationMs}
+            onChange={(event) => setDurationMs(Number(event.target.value))}
+            style={{ width: '7ch' }}
+          />{' '}
+          ms.
+        </p>
+      </div>
+      <div className="form-actions">
+        <button type="button" className="key primary" onClick={() => void capture()} disabled={capturing || appName === ''} data-testid="capture-profile">
+          {capturing ? 'Sampling' : 'Take the sample'}
+        </button>
+        {profile !== null && (
+          <a className="key" href={api.profilePprofUrl(profile.id)} download data-testid="download-pprof">
+            Download as pprof
+          </a>
+        )}
+        {zoomPath.length > 0 && (
+          <button type="button" className="key" onClick={() => setZoomPath([])} data-testid="flamegraph-reset-zoom">
+            Show the whole profile
+          </button>
+        )}
+      </div>
+      {error !== null && (
+        <div className="banner" data-kind="error" role="alert">
+          {error}
+        </div>
+      )}
+      {profile === null ? (
+        <p className="ledger-note">{capturing ? 'Sampling the running app.' : 'No sample taken yet.'}</p>
+      ) : (
+        <section aria-label={`cpu profile of ${profile.appName}`}>
+          {zoomedRoot !== null && readoutFrame !== undefined && <FrameReadout frame={readoutFrame} rootValue={zoomedRoot.value} />}
+          <div className="glass flame-glass">
+            <div data-testid="flamegraph-tree" className="flame-tree" style={{ height: (maxDepth + 1) * FRAME_ROW_HEIGHT }}>
+              {frames.map((frame, index) => (
+                <FlameRow key={index} frame={frame} onHover={setHovered} onZoom={() => setZoomPath(framePath(frame))} />
+              ))}
+            </div>
           </div>
         </section>
       )}

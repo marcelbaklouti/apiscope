@@ -1,28 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link, useHashRoute } from './lib/router'
+import { AREAS, resolveLegacyPath, useHashRoute, type Area } from './lib/router'
 import { useLiveConnection } from './lib/live'
 import { useDashboardStore } from './lib/store'
-import { LatencyStrip } from './components/LatencyStrip'
+import { usePreferences } from './lib/preferences'
+import { Scope } from './components/Scope'
 import { CommandPalette } from './components/CommandPalette'
-import { Insights } from './views/Insights'
-import { Overview } from './views/Overview'
+import { SettingsPanel } from './components/SettingsPanel'
+import { Wordmark } from './components/BrandMark'
+import { Now } from './views/Now'
 import { Routes } from './views/Routes'
 import { Inspector } from './views/Inspector'
 import { LoadView } from './views/LoadView'
 import { Runs } from './views/Runs'
-import { ConfigView } from './views/ConfigView'
 import { Login } from './views/Login'
-import { Flamegraph } from './views/Flamegraph'
-import { Dependencies } from './views/Dependencies'
-
-function useTheme(): [string, () => void] {
-  const [theme, setTheme] = useState(() => localStorage.getItem('apiscope-theme') ?? 'dark')
-  useEffect(() => {
-    document.documentElement.dataset['theme'] = theme
-    localStorage.setItem('apiscope-theme', theme)
-  }, [theme])
-  return [theme, () => setTheme(theme === 'dark' ? 'light' : 'dark')]
-}
+import { SystemView } from './views/SystemView'
 
 interface SessionState {
   loading: boolean
@@ -60,163 +51,168 @@ export function App() {
   return <DashboardShell />
 }
 
-interface PrimaryDestination {
-  to: string
-  label: string
-  view: string
-  icon: ReactNode
+const DESTINATIONS: Array<{ area: Area; label: string; hint: string }> = [
+  { area: 'now', label: 'Now', hint: 'Live traffic and what to fix' },
+  { area: 'requests', label: 'Requests', hint: 'Every captured request' },
+  { area: 'routes', label: 'Routes', hint: 'Endpoints and their latency' },
+  { area: 'load', label: 'Load', hint: 'Load tests and their results' },
+  { area: 'system', label: 'System', hint: 'Dependencies and CPU profiles' }
+]
+
+function areaOf(segment: string | undefined): Area {
+  return (AREAS as readonly string[]).includes(segment ?? '') ? (segment as Area) : 'now'
 }
 
-const PRIMARY_DESTINATIONS: PrimaryDestination[] = [
-  {
-    to: '/insights',
-    label: 'Insights',
-    view: 'insights',
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M10 2.5a5.5 5.5 0 0 0-3 10.11V15h6v-2.39A5.5 5.5 0 0 0 10 2.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-        <path d="M8 17.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    )
-  },
-  {
-    to: '/routes',
-    label: 'Routes',
-    view: 'routes',
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M4 5.5h12M4 10h12M4 14.5h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    )
-  },
-  {
-    to: '/inspector',
-    label: 'Inspector',
-    view: 'inspector',
-    icon: (
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <circle cx="8.75" cy="8.75" r="4.75" stroke="currentColor" strokeWidth="1.4" />
-        <path d="m12.5 12.5 3.5 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    )
-  }
-]
-
-const MORE_DESTINATIONS: Array<{ to: string; label: string; view: string }> = [
-  { to: '/overview', label: 'Overview', view: 'overview' },
-  { to: '/flamegraph', label: 'Flamegraph', view: 'flamegraph' },
-  { to: '/dependencies', label: 'Dependencies', view: 'dependencies' },
-  { to: '/load', label: 'Load', view: 'load' },
-  { to: '/runs', label: 'Runs', view: 'runs' },
-  { to: '/config', label: 'Config', view: 'config' }
-]
-
-function MobileNav({ view, onOpenMore }: { view: string; onOpenMore: () => void }) {
-  const moreActive = MORE_DESTINATIONS.some((destination) => destination.view === view)
+function isTypingTarget(target: EventTarget | null): boolean {
   return (
-    <nav className="mobile-nav" data-testid="mobile-nav" aria-label="primary">
-      {PRIMARY_DESTINATIONS.map((destination) => {
-        const active = destination.view === view || (destination.view === 'insights' && view === '')
-        return (
-          <a key={destination.to} className="mobile-nav-item" href={`#${destination.to}`} data-active={active}>
-            {destination.icon}
-            <span>{destination.label}</span>
-          </a>
-        )
-      })}
-      <button type="button" className="mobile-nav-item" data-testid="mobile-more-toggle" data-active={moreActive} onClick={onOpenMore}>
-        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <circle cx="4.5" cy="10" r="1.4" fill="currentColor" />
-          <circle cx="10" cy="10" r="1.4" fill="currentColor" />
-          <circle cx="15.5" cy="10" r="1.4" fill="currentColor" />
-        </svg>
-        <span>More</span>
-      </button>
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  )
+}
+
+function useAreaShortcuts(navigate: (path: string) => void): void {
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return
+      const index = Number.parseInt(event.key, 10)
+      const destination = Number.isInteger(index) ? DESTINATIONS[index - 1] : undefined
+      if (destination !== undefined) navigate(`/${destination.area}`)
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [navigate])
+}
+
+function SourceLine({ connected }: { connected: boolean }): ReactNode {
+  const apps = useDashboardStore((state) => state.apps)
+  const droppedTotal = useDashboardStore((state) => state.droppedTotal)
+  const connectedApps = apps.filter((app) => app.connected).map((app) => app.name)
+  let message: string
+  if (!connected) message = 'Collector unreachable, retrying'
+  else if (connectedApps.length === 0) message = 'Waiting for an app to connect'
+  else if (connectedApps.length === 1) message = `Receiving from ${connectedApps[0]}`
+  else message = `Receiving from ${connectedApps.length} apps`
+  return (
+    <p className="source-line" data-testid="connection" data-connected={connected} role="status">
+      {message}
+      {connected && droppedTotal > 0 && <span data-tone="warn">, {droppedTotal.toLocaleString()} events dropped</span>}
+    </p>
+  )
+}
+
+function TopBar({ connected }: { connected: boolean }): ReactNode {
+  const openSettings = usePreferences((state) => state.openSettings)
+  return (
+    <header className="topbar">
+      <a className="wordmark-link" href="#/now" aria-label="apiscope, go to Now">
+        <Wordmark />
+      </a>
+      <SourceLine connected={connected} />
+      <div className="topbar-actions">
+        <button type="button" className="quiet-key" onClick={() => window.dispatchEvent(new CustomEvent('apiscope:palette'))}>
+          Jump to
+          <kbd>⌘K</kbd>
+        </button>
+        <button type="button" className="quiet-key" data-testid="open-settings" onClick={openSettings}>
+          Settings
+        </button>
+      </div>
+    </header>
+  )
+}
+
+function Softkeys({ area }: { area: Area }): ReactNode {
+  return (
+    <nav className="softkeys" aria-label="areas" data-testid="mobile-nav">
+      {DESTINATIONS.map((destination, index) => (
+        <a
+          key={destination.area}
+          href={`#/${destination.area}`}
+          className="softkey"
+          data-active={destination.area === area}
+          aria-current={destination.area === area ? 'page' : undefined}
+          title={`${destination.hint}, press ${index + 1}`}
+        >
+          <span>{destination.label}</span>
+          <kbd aria-hidden="true">{index + 1}</kbd>
+        </a>
+      ))}
     </nav>
   )
 }
 
-function MoreDrawer({ view, onClose }: { view: string; onClose: () => void }) {
+function MarkKey(): ReactNode {
   return (
-    <div className="mobile-more-scrim" role="dialog" aria-label="more views" onClick={onClose}>
-      <div className="mobile-more" data-testid="mobile-more" onClick={(event) => event.stopPropagation()}>
-        <div className="mobile-more-grip" aria-hidden="true" />
-        {MORE_DESTINATIONS.map((destination) => (
-          <a
-            key={destination.to}
-            className="mobile-more-link"
-            href={`#${destination.to}`}
-            data-active={destination.view === view}
-            onClick={onClose}
-          >
-            {destination.label}
-          </a>
-        ))}
-      </div>
-    </div>
+    <p className="mark-key">
+      <span>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <circle cx="5" cy="5" r="3" fill="var(--status-2xx)" />
+        </svg>
+        ok
+      </span>
+      <span>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <circle cx="5" cy="5" r="3.2" fill="none" stroke="var(--status-4xx)" strokeWidth="1.6" />
+        </svg>
+        client error
+      </span>
+      <span>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M5 1 9 5 5 9 1 5Z" fill="var(--status-5xx)" />
+        </svg>
+        server error
+      </span>
+    </p>
   )
 }
 
-function DashboardShell() {
-  const { segments } = useHashRoute()
-  const connected = useLiveConnection()
-  const droppedTotal = useDashboardStore((state) => state.droppedTotal)
-  const [theme, toggleTheme] = useTheme()
-  const [moreOpen, setMoreOpen] = useState(false)
-  const view = segments[0] ?? 'insights'
-  const insightsActive = view === 'insights' || segments.length === 0
+function useLegacyRedirect(path: string): boolean {
+  const openSettings = usePreferences((state) => state.openSettings)
+  const resolution = resolveLegacyPath(path)
   useEffect(() => {
-    setMoreOpen(false)
-  }, [view])
+    if (resolution === null) return
+    window.location.replace(`#${resolution.path}`)
+    if (resolution.openSettings) openSettings()
+  }, [resolution?.path, resolution?.openSettings, openSettings])
+  return resolution !== null
+}
+
+function AreaContent({ area, segments }: { area: Area; segments: string[] }): ReactNode {
+  if (area === 'requests') {
+    if (segments[1] === 'run') return <Inspector spanId={segments[3] ?? null} loadRunId={segments[2] ?? null} />
+    return <Inspector spanId={segments[1] ?? null} />
+  }
+  if (area === 'routes') {
+    const method = segments[1] === undefined ? null : decodeURIComponent(segments[1])
+    const pattern = segments[2] === undefined ? null : decodeURIComponent(segments[2])
+    return <Routes selectedMethod={method} selectedPattern={pattern} />
+  }
+  if (area === 'load') return segments[1] === undefined ? <LoadView /> : <Runs runId={segments[1]} />
+  if (area === 'system') return <SystemView tab={segments[1] === 'profile' ? 'profile' : 'dependencies'} />
+  return <Now />
+}
+
+function DashboardShell() {
+  const { path, segments, navigate } = useHashRoute()
+  const connected = useLiveConnection()
+  const redirecting = useLegacyRedirect(path)
+  const area = areaOf(segments[0])
+  useAreaShortcuts(navigate)
+
   return (
-    <div className="layout">
-      <header className="topbar">
-        <strong>apiscope</strong>
-        <nav aria-label="views">
-          <Link to="/insights" data-active={insightsActive}>
-            Insights
-          </Link>
-          <Link to="/overview">Overview</Link>
-          <Link to="/routes">Routes</Link>
-          <Link to="/inspector">Inspector</Link>
-          <Link to="/flamegraph">Flamegraph</Link>
-          <Link to="/dependencies">Dependencies</Link>
-          <Link to="/load">Load</Link>
-          <Link to="/runs">Runs</Link>
-          <Link to="/config">Config</Link>
-        </nav>
-        <span style={{ marginLeft: 'auto' }} className="metric" data-testid="connection">
-          {connected ? 'live' : 'disconnected'}
-        </span>
-        <button onClick={toggleTheme} aria-label="toggle theme">
-          {theme === 'dark' ? 'light' : 'dark'}
-        </button>
-      </header>
-      {!connected && (
-        <div className="banner" data-kind="error" role="status">
-          collector connection lost, reconnecting
+    <div className="instrument" data-area={area}>
+      <TopBar connected={connected} />
+      <section className="front" aria-label="live latency">
+        <Scope size={area === 'now' ? 'hero' : 'compact'} />
+        <div className="front-row">
+          <Softkeys area={area} />
+          <MarkKey />
         </div>
-      )}
-      {connected && droppedTotal > 0 && (
-        <div className="banner" data-kind="warn" role="status">
-          {droppedTotal} events dropped by adapters, numbers may be incomplete
-        </div>
-      )}
-      <LatencyStrip theme={theme} />
-      <main data-view={view}>
-        {view === 'insights' && <Insights />}
-        {view === 'overview' && <Overview />}
-        {view === 'routes' && <Routes />}
-        {view === 'inspector' && segments[1] === 'run' && <Inspector spanId={segments[3] ?? null} loadRunId={segments[2] ?? null} />}
-        {view === 'inspector' && segments[1] !== 'run' && <Inspector spanId={segments[1] ?? null} />}
-        {view === 'flamegraph' && <Flamegraph />}
-        {view === 'dependencies' && <Dependencies />}
-        {view === 'load' && <LoadView />}
-        {view === 'runs' && <Runs runId={segments[1] ?? null} />}
-        {view === 'config' && <ConfigView />}
-      </main>
-      <MobileNav view={view} onOpenMore={() => setMoreOpen(true)} />
-      {moreOpen && <MoreDrawer view={view} onClose={() => setMoreOpen(false)} />}
+      </section>
+      <main className="area">{!redirecting && <AreaContent area={area} segments={segments} />}</main>
+      <SettingsPanel />
       <CommandPalette />
     </div>
   )
