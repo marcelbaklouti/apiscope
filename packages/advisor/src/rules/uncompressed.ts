@@ -61,7 +61,7 @@ export const uncompressedResponsesRule: Rule = {
           'Text responses over ~1.4 KB are sent without gzip or brotli, so clients download several times more bytes than they need to.',
         impact: {
           metric: `avgBytes=${meanBytes}`,
-          humanized: `~${humanizeBytes(meanBytes)} to ~${humanizeBytes(Math.round(meanBytes * 0.2))} · affects ${trafficPct} of traffic`
+          humanized: `Responses could shrink from ~${humanizeBytes(meanBytes)} to ~${humanizeBytes(Math.round(meanBytes * 0.2))} on ${trafficPct} of traffic`
         },
         scope: { level: 'global' },
         evidence: { spanIds: qualifyingSpans.slice(0, 10).map((span) => span.id), deepLink: '#/routes' },
