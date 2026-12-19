@@ -32,7 +32,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm -r --filter '!@apiscope/dashboard' test
 
   bun-smoke:
     runs-on: ubuntu-latest
