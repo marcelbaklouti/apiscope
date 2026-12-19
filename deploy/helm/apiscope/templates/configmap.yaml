@@ -6,9 +6,7 @@ metadata:
     {{- include "apiscope.labels" . | nindent 4 }}
 data:
   apiscope.config.ts: |
-    import { defineConfig } from '@apiscope/cli'
-
-    export default defineConfig({
+    export default {
       collector: {
         host: '0.0.0.0',
         port: {{ .Values.service.port }},
@@ -38,4 +36,4 @@ data:
         liveTransport: { mode: 'valkey', url: {{ printf "%s" .Values.valkey.url | quote }} },
         sampling: { mode: 'tail', baseProbability: 0.1 }
       }
-    })
+    }

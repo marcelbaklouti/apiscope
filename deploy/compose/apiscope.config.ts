@@ -1,6 +1,4 @@
-import { defineConfig } from '@apiscope/cli'
-
-export default defineConfig({
+export default {
   collector: {
     host: '0.0.0.0',
     port: 4620,
@@ -22,4 +20,4 @@ export default defineConfig({
     liveTransport: { mode: 'valkey', url: 'env:APISCOPE_VALKEY_URL' },
     sampling: { mode: 'tail', baseProbability: 0.1 }
   }
-})
+}
