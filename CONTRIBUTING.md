@@ -2,7 +2,7 @@
 
 ## Setup
 
-pnpm 10 and Node 20+ are required. Bun is optional (Hono smoke test).
+pnpm 12 and Node 24+ are required. Bun is optional (Hono smoke test).
 
     pnpm install
     pnpm build

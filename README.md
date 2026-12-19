@@ -7,7 +7,7 @@ Works with Next.js (App and Pages Router), Express, Fastify, NestJS and Hono.
 [![npm](https://img.shields.io/npm/v/apiscope.svg)](https://www.npmjs.com/package/apiscope)
 [![license](https://img.shields.io/npm/l/apiscope.svg)](LICENSE)
 
-![Insights: a ranked list of problems found in your traffic, with a fix for each](docs/screenshots/insights.png)
+![The Now area: a live latency scope on top, then a ranked list of problems found in your traffic, each with a fix](docs/screenshots/insights.png)
 
 ## Why use it
 
@@ -159,11 +159,25 @@ The adapter sends data in the background after the response has gone out, so the
 
 ## The dashboard
 
-### Inspector: one request, everything inside it
+The dashboard is laid out like a measuring instrument. A live latency scope runs across the top of every page: each dot is one request, plotted by when it arrived and how long it took. A ring marks a client error, a diamond a server error. Click a mark to open that request.
+
+Below the scope are five areas, each on a number key:
+
+| Key | Area | What you do there |
+|---|---|---|
+| `1` | **Now** | Read what is wrong right now, ranked, with a fix for each problem |
+| `2` | **Requests** | Inspect single requests, filter, replay, export |
+| `3` | **Routes** | Compare routes by latency, errors and N+1 counts |
+| `4` | **Load** | Start a load test and read its results |
+| `5` | **System** | See what each route calls and where the CPU time goes |
+
+`⌘K` (or `Ctrl K`) jumps anywhere. `j` and `k` move through lists.
+
+### Requests: one request, everything inside it
 
 Click a request to see its queries and outbound calls on a timeline. Repeated queries are flagged as N+1. Use **replay** to send the same request again, or copy it as cURL or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
 
-![Inspector showing an N+1 query: 12 identical SELECT statements inside one request](docs/screenshots/inspector-n-plus-one.png)
+![A request with an N+1 query: 12 identical SELECT statements inside one request, drawn as a waterfall](docs/screenshots/inspector-n-plus-one.png)
 
 Filter by method, route, status (`5xx`, `404`), path text, minimum duration, or errors only. Filters search everything stored, not only what is on screen. **Pause** freezes the list while you read, **export HAR** downloads the filtered requests, **clear** deletes them.
 
@@ -179,13 +193,19 @@ Every route your app defines, found from the framework itself, with request coun
 
 ![Routes table with latency percentiles per route](docs/screenshots/routes.png)
 
-### Load test results
+### Load
 
-Each load run shows latency percentiles, the status codes that came back, results per target, and whether each budget passed.
+Describe a run as a sentence (method, path, rate, duration, warm-up, which statuses count as success, the p95 budget) and copy the matching config. Each finished run shows latency percentiles against its budgets, the status codes that came back, and results per target.
 
-![Result of a load run: percentiles, budgets with pass or fail, per-target table](docs/screenshots/load-run.png)
+![Result of a load run: percentiles against budgets, kept or broken, per-target table](docs/screenshots/load-run.png)
 
-The other views: **Overview** (traffic and connected apps), **Flamegraph** (CPU profile of your app on demand), **Dependencies** (which routes call which databases and services), **Load** (start a run and copy the matching config), **Config** (the resolved settings).
+### System
+
+**What each route calls** draws which routes talk to which databases and services, and how often. **Where the CPU goes** samples your app's CPU on demand and shows a flamegraph you can download as pprof.
+
+![Dependency graph: routes on the left, the databases and services they call on the right](docs/screenshots/system.png)
+
+**Settings** (top right) holds the theme, the scope's phosphor glow, your editor for stack links, and the resolved config.
 
 ## Load testing and CI
 
