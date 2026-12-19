@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { useDashboardStore } from '../lib/store'
 import { useHashRoute } from '../lib/router'
+import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY } from '../lib/stored-state'
+import type { ExpectedStatus } from '../lib/types'
 
 interface BuilderState {
   name: string
@@ -12,13 +14,37 @@ interface BuilderState {
   durationMs: number
   warmupMs: number
   p95MaxMs: string
+  expectStatus: string
+}
+
+const statusClassPattern = /^[1-5]xx$/
+const statusCodePattern = /^[1-5]\d\d$/
+
+export function parseExpectedStatuses(input: string): { statuses: ExpectedStatus[]; invalid: string[] } {
+  const statuses: ExpectedStatus[] = []
+  const invalid: string[] = []
+  for (const token of input.split(/[\s,]+/).map((part) => part.trim().toLowerCase()).filter((part) => part !== '')) {
+    if (statusClassPattern.test(token)) statuses.push(token as ExpectedStatus)
+    else if (statusCodePattern.test(token)) statuses.push(Number(token))
+    else invalid.push(token)
+  }
+  return { statuses, invalid }
+}
+
+function initialBaseUrl(): string {
+  try {
+    return localStorage.getItem(TARGET_BASE_URL_KEY) ?? DEFAULT_TARGET_BASE_URL
+  } catch {
+    return DEFAULT_TARGET_BASE_URL
+  }
 }
 
 function scenarioFrom(builder: BuilderState) {
+  const { statuses } = parseExpectedStatuses(builder.expectStatus)
   return {
     name: builder.name,
     baseUrl: builder.baseUrl,
-    targets: [{ method: builder.method, path: builder.path }],
+    targets: [{ method: builder.method, path: builder.path, ...(statuses.length === 0 ? {} : { expectStatus: statuses }) }],
     model: { kind: 'open' as const, phases: [{ durationMs: builder.durationMs, rps: builder.rps }] },
     warmupMs: builder.warmupMs
   }
@@ -29,7 +55,7 @@ function configCode(builder: BuilderState): string {
   const scenarioJson = JSON.stringify(scenarioFrom(builder), null, 2)
     .split('\n')
     .join('\n        ')
-  return `import { defineConfig } from '@apiscope/cli'
+  return `import { defineConfig } from 'apiscope'
 
 export default defineConfig({
   ci: {
@@ -47,13 +73,14 @@ export default defineConfig({
 export function LoadView() {
   const [builder, setBuilder] = useState<BuilderState>({
     name: 'smoke',
-    baseUrl: 'http://127.0.0.1:3000',
+    baseUrl: initialBaseUrl(),
     method: 'GET',
     path: '/',
     rps: 50,
     durationMs: 10000,
     warmupMs: 1000,
-    p95MaxMs: ''
+    p95MaxMs: '',
+    expectStatus: ''
   })
   const [error, setError] = useState<string | null>(null)
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
@@ -63,6 +90,7 @@ export function LoadView() {
   const code = useMemo(() => configCode(builder), [builder])
 
   const update = (patch: Partial<BuilderState>) => setBuilder((current) => ({ ...current, ...patch }))
+  const invalidStatuses = parseExpectedStatuses(builder.expectStatus).invalid
 
   const generateFromTraffic = async () => {
     setError(null)
@@ -85,7 +113,12 @@ export function LoadView() {
 
   const start = async () => {
     setError(null)
+    if (invalidStatuses.length > 0) {
+      setError(`expected status must be codes like 200 or classes like 2xx, got: ${invalidStatuses.join(', ')}`)
+      return
+    }
     try {
+      localStorage.setItem(TARGET_BASE_URL_KEY, builder.baseUrl)
       const { runId } = await api.startRun({
         scenario: scenarioFrom(builder),
         ...(builder.p95MaxMs === '' ? {} : { assertions: { p95MaxMs: Number(builder.p95MaxMs) } })
@@ -137,6 +170,18 @@ export function LoadView() {
               value={builder.warmupMs}
               onChange={(event) => update({ warmupMs: Number(event.target.value) })}
             />
+          </label>
+          <label>
+            expected status{' '}
+            <input
+              aria-label="expected status"
+              placeholder="default 2xx, 3xx — e.g. 2xx, 404"
+              value={builder.expectStatus}
+              onChange={(event) => update({ expectStatus: event.target.value })}
+            />
+            {invalidStatuses.length > 0 && (
+              <span style={{ color: 'var(--status-4xx)' }}>not a status: {invalidStatuses.join(', ')}</span>
+            )}
           </label>
           <label>
             p95 budget ms{' '}

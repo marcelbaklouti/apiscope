@@ -69,7 +69,7 @@ export function Routes() {
               <td>{route.appName}</td>
               <td className="mono">{route.sourceFile ?? ''}</td>
               <td className="num">{routeStats?.count ?? 0}</td>
-              <td className="num">{routeStats?.errorCount ?? 0}</td>
+              <td className="num" style={{ color: (routeStats?.errorCount ?? 0) > 0 ? 'var(--status-5xx)' : undefined }}>{routeStats?.errorCount ?? 0}</td>
               <td className="num">{routeStats === undefined ? '' : `${routeStats.p50.toFixed(1)}ms`}</td>
               <td className="num">{routeStats === undefined ? '' : `${routeStats.p95.toFixed(1)}ms`}</td>
               <td className="num">{routeStats === undefined ? '' : `${routeStats.p99.toFixed(1)}ms`}</td>

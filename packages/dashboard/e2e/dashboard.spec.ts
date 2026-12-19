@@ -112,11 +112,65 @@ test('inspector deep link shows waterfall, payload and redaction badge', async (
   await expect(page.getByText('1 redacted')).toBeVisible()
 })
 
-test('keyboard k moves the inspector selection', async ({ page }) => {
-  await page.goto('/#/inspector/seed-0')
-  await expect(page.getByTestId('span-detail-title')).toBeVisible()
+test('keyboard j and k move the inspector selection through the newest-first list', async ({ page }) => {
+  await page.goto('/#/inspector/seed-1')
+  await expect(page.getByTestId('span-detail-title')).toContainText('GET /api/users/1')
+  await page.keyboard.press('j')
+  await expect(page).toHaveURL(/seed-report-2$/)
   await page.keyboard.press('k')
-  await expect(page).toHaveURL(/seed-1/)
+  await expect(page).toHaveURL(/seed-1$/)
+})
+
+test('status filter queries storage and narrows the list', async ({ page }) => {
+  await page.goto('/#/inspector')
+  await page.getByLabel('status filter').fill('5')
+  const rows = page.getByTestId('span-list').locator('tbody tr')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('/api/users/5')
+  await expect(page.getByTestId('reset-filters')).toBeVisible()
+  await page.getByTestId('reset-filters').click()
+  await expect(rows).not.toHaveCount(1)
+})
+
+test('an invalid filter shows the collector error instead of an empty list', async ({ page }) => {
+  await page.goto('/#/inspector')
+  await page.getByLabel('status filter').fill('abc')
+  await expect(page.getByRole('alert')).toContainText('status must be')
+})
+
+test('error details show the error name and stack frames as editor links', async ({ page }) => {
+  await page.goto('/#/inspector/seed-5')
+  await expect(page.getByTestId('span-error')).toContainText('TypeError: seeded failure')
+  const appFrame = page.getByTestId('stack-trace').getByRole('link', { name: /users\.ts:42:11/ })
+  await expect(appFrame).toHaveAttribute('href', 'vscode://file/srv/app/routes/users.ts:42:11')
+  await page.getByLabel('editor for stack links').selectOption('cursor')
+  await expect(appFrame).toHaveAttribute('href', 'cursor://file/srv/app/routes/users.ts:42:11')
+})
+
+test('copy as cURL leaves out redacted headers', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('/#/inspector/seed-0')
+  await expect(page.getByTestId('replay-panel')).toContainText('left out redacted headers: authorization')
+  await page.getByTestId('copy-curl').click()
+  await expect(page.getByTestId('replay-panel')).toContainText('curl copied')
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied).toContain("curl -X 'GET' 'http://localhost:3000/api/users/0'")
+  expect(copied).toContain("-H 'accept: application/json'")
+  expect(copied).not.toContain('authorization')
+})
+
+test('export HAR link carries the active filters', async ({ page }) => {
+  await page.goto('/#/inspector')
+  await page.getByLabel('path search').fill('orders')
+  await expect(page.getByTestId('export-har')).toHaveAttribute('href', /\/api\/spans\.har\?q=orders&baseUrl=/)
+})
+
+test('pause holds back live updates', async ({ page }) => {
+  await page.goto('/#/inspector')
+  await page.getByTestId('pause-toggle').click()
+  await expect(page.getByTestId('pause-toggle')).toHaveText('resume')
+  await page.getByTestId('pause-toggle').click()
+  await expect(page.getByTestId('pause-toggle')).toHaveText('pause')
 })
 
 test('routes view lists registry with stats', async ({ page }) => {
@@ -152,8 +206,13 @@ test('command palette opens and navigates', async ({ page }) => {
 
 test('load view exports config code', async ({ page }) => {
   await page.goto('/#/load')
-  await expect(page.getByTestId('config-code')).toContainText('defineConfig')
-  await expect(page.getByTestId('config-code')).toContainText('"baseUrl": "http://127.0.0.1:3000"')
+  await expect(page.getByTestId('config-code')).toContainText("import { defineConfig } from 'apiscope'")
+  await expect(page.getByTestId('config-code')).toContainText('"baseUrl": "http://localhost:3000"')
+  await page.getByLabel('expected status').fill('2xx, 404')
+  await expect(page.getByTestId('config-code')).toContainText('"expectStatus": [')
+  await expect(page.getByTestId('config-code')).toContainText('404')
+  await page.getByLabel('expected status').fill('abc')
+  await expect(page.getByText('not a status: abc')).toBeVisible()
 })
 
 test('config view shows resolved meta', async ({ page }) => {

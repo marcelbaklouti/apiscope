@@ -35,7 +35,15 @@ const spans = Array.from({ length: 40 }, (unused, index) => ({
   timing: { start: now - index * 800, ttfb: 4, duration: 8 + (index % 10) * 6 },
   framework: 'express',
   runtime: 'node',
-  ...(index === 5 ? { error: { message: 'seeded failure' } } : {}),
+  ...(index === 5
+    ? {
+        error: {
+          name: 'TypeError',
+          message: 'seeded failure',
+          stack: 'TypeError: seeded failure\n    at loadUser (/srv/app/routes/users.ts:42:11)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)'
+        }
+      }
+    : {}),
   request: {
     headers: { accept: 'application/json', authorization: '[redacted]' },
     truncated: false,

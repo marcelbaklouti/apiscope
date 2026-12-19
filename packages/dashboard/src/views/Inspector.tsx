@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
-import { api } from '../lib/api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, isSpanQueryEmpty } from '../lib/api'
 import { useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
 import { MetricExplainer } from '../components/MetricExplainer'
-import type { Child, NPlusOneGroup, Span, SpanDetail } from '../lib/types'
+import { curlCommand, fetchSnippet, reproducibleRequest } from '../lib/request-snippets'
+import { editorLabels, editorUrl, parseStack, type EditorChoice } from '../lib/stack-frames'
+import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY, isAnyString, useStoredState } from '../lib/stored-state'
+import type { Child, NPlusOneGroup, ReplayResult, Span, SpanDetail, SpanError, SpanQuery } from '../lib/types'
 
 function payloadBytes(payload: Span['response']): number | null {
   if (payload === undefined) return null
@@ -21,6 +24,11 @@ function humanizeBytes(bytes: number): string {
   const kilobytes = bytes / 1024
   if (kilobytes < 1024) return `${Math.round(kilobytes)} KB`
   return `${(kilobytes / 1024).toFixed(1)} MB`
+}
+
+export function formatDuration(milliseconds: number): string {
+  if (milliseconds < 1) return `${Math.round(milliseconds * 1000)}µs`
+  return `${milliseconds.toFixed(1)}ms`
 }
 
 function waterfallRowLabel(child: Child): string {
@@ -81,9 +89,9 @@ function Waterfall({ span, childSpans }: { span: Span; childSpans: Child[] }) {
               }}
             />
           </div>
-          <span className="num">{row.duration.toFixed(1)}ms</span>
+          <span className="num">{formatDuration(row.duration)}</span>
           <span className="num" style={{ color: 'var(--text-dim)' }}>
-            {row.child?.kind === 'db' && row.child.rowCount !== null ? `${row.child.rowCount} rows` : ''}
+            {row.child?.kind === 'db' && row.child.rowCount !== null ? `${row.child.rowCount} ${row.child.rowCount === 1 ? 'row' : 'rows'}` : ''}
           </span>
         </div>
       ))}
@@ -147,137 +155,465 @@ function PayloadCard({ title, payload }: { title: string; payload: Span['request
   )
 }
 
-export function Inspector({ spanId, loadRunId = null }: { spanId: string | null; loadRunId?: string | null }) {
-  const liveSpans = useDashboardStore((state) => state.spans)
-  const { navigate } = useHashRoute()
-  const [detail, setDetail] = useState<SpanDetail | null>(null)
-  const [methodFilter, setMethodFilter] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
-  const [runSpans, setRunSpans] = useState<Span[] | null>(null)
+const VISIBLE_ROW_LIMIT = 200
+const FILTER_DEBOUNCE_MS = 250
+const EDITOR_CHOICES = Object.keys(editorLabels) as EditorChoice[]
+
+function isEditorChoice(value: string): value is EditorChoice {
+  return (EDITOR_CHOICES as string[]).includes(value)
+}
+
+function normalizeStatusInput(value: string): string {
+  const trimmed = value.trim().toLowerCase()
+  return /^[1-5]$/.test(trimmed) ? `${trimmed}xx` : trimmed
+}
+
+function statusColor(statusCode: number): string | undefined {
+  if (statusCode >= 500) return 'var(--status-5xx)'
+  if (statusCode >= 400) return 'var(--status-4xx)'
+  return undefined
+}
+
+function mergeChildren(fetched: Child[], live: Child[] | undefined): Child[] {
+  if (live === undefined || live.length === 0) return fetched
+  const knownIds = new Set(fetched.map((child) => child.id))
+  const lateChildren = live.filter((child) => !knownIds.has(child.id))
+  if (lateChildren.length === 0) return fetched
+  return [...fetched, ...lateChildren].sort((first, second) => first.timing.start - second.timing.start)
+}
+
+function useCopyFeedback(): [string | null, (label: string, text: string) => void] {
+  const [copiedLabel, setCopiedLabel] = useState<string | null>(null)
+  useEffect(() => {
+    if (copiedLabel === null) return
+    const timer = setTimeout(() => setCopiedLabel(null), 1500)
+    return () => clearTimeout(timer)
+  }, [copiedLabel])
+  const copy = (label: string, text: string) => {
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => setCopiedLabel(label))
+      .catch(() => setCopiedLabel(`${label} failed`))
+  }
+  return [copiedLabel, copy]
+}
+
+function ErrorDetails({ error }: { error: SpanError }) {
+  const [editor, setEditor] = useStoredState<EditorChoice>('apiscope-editor', 'vscode', isEditorChoice)
+  const stackLines = useMemo(() => (error.stack === undefined ? [] : parseStack(error.stack)), [error.stack])
+  const heading = error.name !== undefined && error.name !== '' && !error.message.startsWith(error.name) ? `${error.name}: ${error.message}` : error.message
+  return (
+    <section className="card error-card" data-testid="span-error">
+      <h3 className="mono" style={{ color: 'var(--status-5xx)' }}>
+        {heading}
+      </h3>
+      {error.digest !== undefined && <p className="metric">digest {error.digest}</p>}
+      {stackLines.length > 0 && (
+        <>
+          <div className="toolbar">
+            <span className="metric">stack trace</span>
+            <label className="inline-label">
+              open in
+              <select aria-label="editor for stack links" value={editor} onChange={(event) => setEditor(event.target.value as EditorChoice)}>
+                {EDITOR_CHOICES.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {editorLabels[choice]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <pre className="mono stack" data-testid="stack-trace">
+            {stackLines.map((stackLine, index) => {
+              const href = stackLine.location === null ? null : editorUrl(editor, stackLine.location)
+              return (
+                <div key={index} data-library={stackLine.isLibraryFrame}>
+                  {href === null ? stackLine.text : <a href={href}>{stackLine.text}</a>}
+                </div>
+              )
+            })}
+          </pre>
+        </>
+      )}
+    </section>
+  )
+}
+
+function ReplayPanel({ span }: { span: Span }) {
+  const [baseUrl, setBaseUrl] = useStoredState(TARGET_BASE_URL_KEY, DEFAULT_TARGET_BASE_URL, isAnyString)
+  const [result, setResult] = useState<ReplayResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [replaying, setReplaying] = useState(false)
+  const [copiedLabel, copy] = useCopyFeedback()
+  const request = useMemo(() => reproducibleRequest(span, baseUrl), [span, baseUrl])
 
   useEffect(() => {
-    if (loadRunId === null) {
-      setRunSpans(null)
+    setResult(null)
+    setError(null)
+  }, [span.id])
+
+  const replay = async () => {
+    setError(null)
+    setReplaying(true)
+    try {
+      setResult(await api.replaySpan(span.id, baseUrl))
+    } catch (replayError) {
+      setResult(null)
+      setError(replayError instanceof Error ? replayError.message : String(replayError))
+    } finally {
+      setReplaying(false)
+    }
+  }
+
+  const durationDelta = result === null ? null : result.durationMs - span.timing.duration
+  return (
+    <section className="card" data-testid="replay-panel">
+      <div className="toolbar">
+        <label className="inline-label grow">
+          app url
+          <input aria-label="app base url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+        </label>
+        <button className="primary" onClick={() => void replay()} disabled={replaying} data-testid="replay-button">
+          {replaying ? 'sending' : 'replay'}
+        </button>
+        <button onClick={() => copy('curl', curlCommand(request))} data-testid="copy-curl">
+          copy as cURL
+        </button>
+        <button onClick={() => copy('fetch', fetchSnippet(request))} data-testid="copy-fetch">
+          copy as fetch
+        </button>
+        {copiedLabel !== null && (
+          <span className="metric" role="status">
+            {copiedLabel.endsWith('failed') ? copiedLabel : `${copiedLabel} copied`}
+          </span>
+        )}
+      </div>
+      {(request.omittedHeaders.length > 0 || request.bodyTruncated) && (
+        <p className="metric" style={{ color: 'var(--status-4xx)' }}>
+          {request.omittedHeaders.length > 0 && `left out redacted headers: ${request.omittedHeaders.join(', ')}. `}
+          {request.bodyTruncated && 'the captured request body was truncated, the replay sends what was captured.'}
+        </p>
+      )}
+      {error !== null && (
+        <div className="banner" data-kind="error" role="alert">
+          {error}
+        </div>
+      )}
+      {result !== null && durationDelta !== null && (
+        <div data-testid="replay-result">
+          <p className="metric">
+            replay →{' '}
+            <span style={{ color: statusColor(result.statusCode) }}>{result.statusCode}</span>
+            {result.statusCode !== span.statusCode && (
+              <span style={{ color: 'var(--status-4xx)' }}> (was {span.statusCode})</span>
+            )}{' '}
+            · {result.durationMs.toFixed(1)}ms ({durationDelta >= 0 ? '+' : ''}
+            {durationDelta.toFixed(1)}ms vs captured)
+          </p>
+          {result.body !== '' && (
+            <pre className="mono">
+              {result.body}
+              {result.bodyTruncated && '\n… truncated'}
+            </pre>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+interface FilterControlsProps {
+  query: SpanQuery
+  onChange: (patch: Partial<SpanQuery>) => void
+  methods: string[]
+  routePatterns: string[]
+}
+
+function FilterControls({ query, onChange, methods, routePatterns }: FilterControlsProps) {
+  return (
+    <div className="toolbar" data-testid="span-filters">
+      <select aria-label="method filter" value={query.method ?? ''} onChange={(event) => onChange({ method: event.target.value })}>
+        <option value="">all methods</option>
+        {methods.map((method) => (
+          <option key={method}>{method}</option>
+        ))}
+      </select>
+      <select aria-label="route filter" value={query.route ?? ''} onChange={(event) => onChange({ route: event.target.value })}>
+        <option value="">all routes</option>
+        {routePatterns.map((pattern) => (
+          <option key={pattern}>{pattern}</option>
+        ))}
+      </select>
+      <input
+        aria-label="status filter"
+        placeholder="status: 5xx, 404"
+        size={14}
+        value={query.status ?? ''}
+        onChange={(event) => onChange({ status: event.target.value })}
+      />
+      <input
+        aria-label="path search"
+        placeholder="path contains"
+        size={14}
+        value={query.q ?? ''}
+        onChange={(event) => onChange({ q: event.target.value })}
+      />
+      <input
+        aria-label="minimum duration"
+        placeholder="min ms"
+        inputMode="numeric"
+        size={6}
+        value={query.minDurationMs ?? ''}
+        onChange={(event) => onChange({ minDurationMs: event.target.value })}
+      />
+      <label className="inline-label">
+        <input type="checkbox" checked={query.errors === true} onChange={(event) => onChange({ errors: event.target.checked })} />
+        errors only
+      </label>
+    </div>
+  )
+}
+
+function useServerSpans(query: SpanQuery, enabled: boolean, refreshToken: number): { spans: Span[] | null; error: string | null } {
+  const [spans, setSpans] = useState<Span[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const serializedQuery = JSON.stringify(query)
+  useEffect(() => {
+    if (!enabled) {
+      setSpans(null)
+      setError(null)
       return
     }
-    void api
-      .spansByLoadRun(loadRunId)
-      .then(setRunSpans)
-      .catch(() => setRunSpans([]))
-  }, [loadRunId])
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void api
+        .searchSpans(JSON.parse(serializedQuery) as SpanQuery)
+        .then((result) => {
+          if (cancelled) return
+          setSpans(result)
+          setError(null)
+        })
+        .catch((searchError: unknown) => {
+          if (cancelled) return
+          setSpans([])
+          setError(searchError instanceof Error ? searchError.message : String(searchError))
+        })
+    }, FILTER_DEBOUNCE_MS)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [serializedQuery, enabled, refreshToken])
+  return { spans, error }
+}
 
-  const spans = loadRunId === null ? liveSpans : (runSpans ?? [])
+export function Inspector({ spanId, loadRunId = null }: { spanId: string | null; loadRunId?: string | null }) {
+  const liveSpans = useDashboardStore((state) => state.spans)
+  const routes = useDashboardStore((state) => state.routes)
+  const paused = useDashboardStore((state) => state.paused)
+  const pausedCount = useDashboardStore((state) => state.pausedBacklog.spans.length)
+  const setPaused = useDashboardStore((state) => state.setPaused)
+  const lateChildren = useDashboardStore((state) => (spanId === null ? undefined : state.childSpansByParent[spanId]))
+  const { navigate } = useHashRoute()
+  const [detail, setDetail] = useState<SpanDetail | null>(null)
+  const [filters, setFilters] = useState<SpanQuery>({})
+  const [targetBaseUrl] = useStoredState(TARGET_BASE_URL_KEY, DEFAULT_TARGET_BASE_URL, isAnyString)
+  const [clearError, setClearError] = useState<string | null>(null)
+  const [refreshToken, setRefreshToken] = useState(0)
+
+  const serverQuery = useMemo<SpanQuery>(
+    () => ({
+      ...filters,
+      status: normalizeStatusInput(filters.status ?? ''),
+      ...(loadRunId === null ? {} : { loadRunId })
+    }),
+    [filters, loadRunId]
+  )
+  const useServer = loadRunId !== null || !isSpanQueryEmpty(serverQuery)
+  const server = useServerSpans(serverQuery, useServer, refreshToken)
+  const spans = useServer ? (server.spans ?? []) : liveSpans
 
   useEffect(() => {
     if (spanId === null) {
       setDetail(null)
       return
     }
-    void api.spanById(spanId).then(setDetail).catch(() => setDetail(null))
+    let cancelled = false
+    void api
+      .spanById(spanId)
+      .then((result) => {
+        if (!cancelled) setDetail(result)
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [spanId])
 
-  const filtered = spans.filter(
-    (span) =>
-      (methodFilter === '' || span.method === methodFilter) &&
-      (statusFilter === '' || String(span.statusCode).startsWith(statusFilter))
+  const methods = useMemo(
+    () => [...new Set([...liveSpans.map((span) => span.method), ...routes.map((route) => route.method)])].sort(),
+    [liveSpans, routes]
   )
+  const routePatterns = useMemo(() => [...new Set(routes.map((route) => route.pattern))].sort(), [routes])
+  const visibleSpans = spans.slice(0, VISIBLE_ROW_LIMIT)
 
   const inspectorPathFor = (nextSpanId: string): string =>
     loadRunId === null ? `/inspector/${nextSpanId}` : `/inspector/run/${loadRunId}/${nextSpanId}`
 
+  const selectedSpanIdRef = useRef(spanId)
+  useEffect(() => {
+    selectedSpanIdRef.current = spanId
+  }, [spanId])
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
+      const target = event.target
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       if (event.key !== 'j' && event.key !== 'k') return
-      const currentIndex = filtered.findIndex((span) => span.id === spanId)
-      const nextIndex = event.key === 'j' ? Math.min(currentIndex + 1, filtered.length - 1) : Math.max(currentIndex - 1, 0)
-      const next = filtered[nextIndex]
-      if (next !== undefined) navigate(inspectorPathFor(next.id))
+      const currentSpanId = selectedSpanIdRef.current
+      const currentIndex = visibleSpans.findIndex((span) => span.id === currentSpanId)
+      const nextIndex =
+        event.key === 'j' ? Math.min(currentIndex + 1, visibleSpans.length - 1) : Math.max(currentIndex - 1, 0)
+      const next = visibleSpans[nextIndex]
+      if (next === undefined || next.id === currentSpanId) return
+      selectedSpanIdRef.current = next.id
+      navigate(inspectorPathFor(next.id))
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [filtered, spanId, navigate, loadRunId])
+  }, [visibleSpans, navigate, loadRunId])
 
-  if (loadRunId !== null && runSpans === null) return <div className="empty">loading spans for this run</div>
-  if (spans.length === 0) {
-    return (
-      <div className="empty">
-        {loadRunId === null ? 'no requests captured yet' : 'no spans found for this run'}
-      </div>
-    )
+  const clearAll = async () => {
+    if (!window.confirm('Delete every captured request from the collector? Load runs and routes are kept.')) return
+    setClearError(null)
+    try {
+      await api.clearSpans()
+      setDetail(null)
+      setRefreshToken((token) => token + 1)
+      if (spanId !== null) navigate(loadRunId === null ? '/inspector' : `/inspector/run/${loadRunId}`)
+    } catch (error) {
+      setClearError(error instanceof Error ? error.message : String(error))
+    }
   }
 
+  const updateFilters = (patch: Partial<SpanQuery>) => setFilters((current) => ({ ...current, ...patch }))
+  const filtersActive = !isSpanQueryEmpty({ ...filters, status: normalizeStatusInput(filters.status ?? '') })
+  const detailChildren = detail === null ? [] : mergeChildren(detail.childSpans, lateChildren)
+  const listLoading = useServer && server.spans === null
+
   return (
-    <div className="grid-2">
+    <div className="grid-2 inspector">
       <section>
         {loadRunId !== null && (
           <p className="metric" data-testid="load-run-filter">
             filtered to load run {loadRunId}
           </p>
         )}
-        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-          <select aria-label="method filter" value={methodFilter} onChange={(event) => setMethodFilter(event.target.value)}>
-            <option value="">all methods</option>
-            {[...new Set(spans.map((span) => span.method))].map((method) => (
-              <option key={method}>{method}</option>
-            ))}
-          </select>
-          <input
-            aria-label="status filter"
-            placeholder="status prefix, e.g. 5"
-            value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
-          />
+        <FilterControls query={filters} onChange={updateFilters} methods={methods} routePatterns={routePatterns} />
+        <div className="toolbar">
+          {loadRunId === null && (
+            <button onClick={() => setPaused(!paused)} data-testid="pause-toggle" aria-pressed={paused}>
+              {paused ? `resume${pausedCount > 0 ? ` (${pausedCount} new)` : ''}` : 'pause'}
+            </button>
+          )}
+          <a className="button-link" href={api.harUrl(serverQuery, targetBaseUrl)} download data-testid="export-har">
+            export HAR
+          </a>
+          <button onClick={() => void clearAll()} data-testid="clear-spans">
+            clear
+          </button>
+          {filtersActive && (
+            <button onClick={() => setFilters({})} data-testid="reset-filters">
+              reset filters
+            </button>
+          )}
+          <span className="metric" style={{ marginLeft: 'auto' }}>
+            {listLoading
+              ? 'searching'
+              : spans.length > VISIBLE_ROW_LIMIT
+                ? `showing ${VISIBLE_ROW_LIMIT} of ${spans.length}`
+                : `${spans.length} requests`}
+            {useServer ? ' · from storage' : paused ? ' · paused' : ' · live'}
+          </span>
         </div>
-        <div className="table-scroll" data-testid="table-scroll">
-          <table data-testid="span-list">
-            <thead>
-              <tr>
-                <th>method</th>
-                <th>path</th>
-                <th className="num">status</th>
-                <th className="num">duration</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.slice(0, 100).map((span) => (
-                <tr
-                  key={span.id}
-                  data-selected={span.id === spanId}
-                  onClick={() => navigate(inspectorPathFor(span.id))}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <td className="mono">{span.method}</td>
-                  <td className="mono">{span.actualPath}</td>
-                  <td className="num" style={{ color: span.statusCode >= 500 ? 'var(--status-5xx)' : undefined }}>
-                    {span.statusCode}
-                  </td>
-                  <td className="num">{span.timing.duration.toFixed(1)}ms</td>
+        {server.error !== null && (
+          <div className="banner" data-kind="error" role="alert">
+            {server.error}
+          </div>
+        )}
+        {clearError !== null && (
+          <div className="banner" data-kind="error" role="alert">
+            {clearError}
+          </div>
+        )}
+        {listLoading ? (
+          <div className="empty">loading requests</div>
+        ) : spans.length === 0 ? (
+          <div className="empty">
+            {loadRunId !== null
+              ? 'no spans found for this run'
+              : filtersActive
+                ? 'no request matches these filters'
+                : 'no requests captured yet — send a request to your app'}
+          </div>
+        ) : (
+          <div className="table-scroll" data-testid="table-scroll">
+            <table data-testid="span-list">
+              <thead>
+                <tr>
+                  <th>method</th>
+                  <th>path</th>
+                  <th className="num">status</th>
+                  <th className="num">duration</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {visibleSpans.map((span) => (
+                  <tr
+                    key={span.id}
+                    data-selected={span.id === spanId}
+                    onClick={() => navigate(inspectorPathFor(span.id))}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td className="mono">{span.method}</td>
+                    <td className="mono">{span.actualPath}</td>
+                    <td className="num" style={{ color: statusColor(span.statusCode) }}>
+                      {span.statusCode}
+                    </td>
+                    <td className="num">{formatDuration(span.timing.duration)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
       <section>
         {detail === null ? (
           <div className="empty">select a request (j/k to move)</div>
         ) : (
-          <div>
+          <div className="inspector-detail">
             <h2 className="mono" data-testid="span-detail-title">
               {detail.span.method} {detail.span.actualPath} → {detail.span.statusCode}
             </h2>
             <p className="metric">
               pattern {detail.span.routePattern ?? 'unmatched'} · {detail.span.framework}/{detail.span.runtime} ·{' '}
-              {detail.span.timing.duration.toFixed(1)}ms
+              {formatDuration(detail.span.timing.duration)} · {new Date(detail.span.timing.start).toLocaleTimeString()}
             </p>
-            {detail.span.error !== undefined && (
-              <div className="banner" data-kind="error">
-                {detail.span.error.message}
-              </div>
-            )}
+            {detail.span.error !== undefined && <ErrorDetails error={detail.span.error} />}
             <NPlusOneBanner groups={detail.nPlusOne} />
-            <Waterfall span={detail.span} childSpans={detail.childSpans} />
+            <Waterfall span={detail.span} childSpans={detailChildren} />
+            <ReplayPanel span={detail.span} />
             <PayloadCard title="request" payload={detail.span.request} />
             <PayloadCard title="response" payload={detail.span.response} />
           </div>

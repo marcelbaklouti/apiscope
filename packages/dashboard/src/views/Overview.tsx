@@ -54,10 +54,16 @@ export function Overview() {
           <table>
             <tbody>
               {apps.map((app) => (
-                <tr key={app.name}>
+                <tr key={app.name} data-testid="app-row">
                   <td>{app.name}</td>
-                  <td>{app.framework}</td>
-                  <td>{app.runtime}</td>
+                  <td>{app.framework ?? 'unknown'}</td>
+                  <td>{app.runtime ?? 'unknown'}</td>
+                  <td style={{ color: app.connected ? 'var(--status-2xx)' : 'var(--text-dim)' }}>
+                    {app.connected ? 'connected' : 'idle'}
+                  </td>
+                  <td className="num" style={{ color: app.droppedCount > 0 ? 'var(--status-4xx)' : 'var(--text-dim)' }}>
+                    {app.droppedCount > 0 ? `${app.droppedCount} dropped` : ''}
+                  </td>
                 </tr>
               ))}
             </tbody>

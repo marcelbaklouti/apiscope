@@ -1,11 +1,38 @@
-import type { ChildSpan, RequestSpan, RouteRegistryEntry } from '@apiscope/core'
-import type { GeneratedScenario, LoadRunResult, LoadScenario } from '@apiscope/load'
+import type { ChildSpan, RequestSpan, RouteRegistryEntry, SpanError } from '@apiscope/core'
+import type { AssertionOutcome, ExpectedStatus, GeneratedScenario, LoadAssertions, LoadRunResult, LoadScenario } from '@apiscope/load'
 
-export type { GeneratedScenario }
+export type { AssertionOutcome, ExpectedStatus, GeneratedScenario, SpanError }
 
 export type Span = RequestSpan
 export type Child = ChildSpan
 export type RouteEntry = { appName: string; nPlusOneRequests: number } & RouteRegistryEntry
+
+export interface DashboardApp {
+  name: string
+  framework: string | null
+  runtime: string | null
+  connected: boolean
+  droppedCount: number
+}
+
+export interface ReplayResult {
+  statusCode: number
+  headers: Record<string, string>
+  body: string
+  bodyTruncated: boolean
+  durationMs: number
+}
+
+export interface SpanQuery {
+  method?: string
+  status?: string
+  route?: string
+  q?: string
+  minDurationMs?: string
+  errors?: boolean
+  app?: string
+  loadRunId?: string
+}
 
 export interface NPlusOneGroup {
   system: string
@@ -38,7 +65,8 @@ export interface RunSummary {
 
 export interface RunDetail extends RunSummary {
   scenario: LoadScenario
-  assertions: unknown
+  assertions: LoadAssertions | null
+  assertionOutcomes?: AssertionOutcome[]
   result: LoadRunResult
 }
 

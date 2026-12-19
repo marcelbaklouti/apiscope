@@ -111,7 +111,8 @@ function FrameReadout({ frame, rootValue }: { frame: PositionedFrame; rootValue:
 }
 
 export function Flamegraph() {
-  const apps = useDashboardStore((state) => state.apps)
+  const allApps = useDashboardStore((state) => state.apps)
+  const apps = useMemo(() => allApps.filter((app) => app.connected), [allApps])
   const [appName, setAppName] = useState('')
   const [durationMs, setDurationMs] = useState(500)
   const [profileId, setProfileId] = useState<string | null>(null)
