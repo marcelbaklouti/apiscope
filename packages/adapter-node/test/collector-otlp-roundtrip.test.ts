@@ -1,6 +1,6 @@
-import { AdapterRuntime, CollectorTransport } from '@apiscope/adapter-node'
+import { AdapterRuntime, CollectorTransport } from '../src/index'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createCollector, type Collector } from '../src/index'
+import { createCollector, type Collector } from '@apiscope/collector'
 
 let collectorA: Collector
 let collectorB: Collector

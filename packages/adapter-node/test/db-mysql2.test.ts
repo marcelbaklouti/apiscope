@@ -4,14 +4,17 @@ import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
 
 let container: StartedMySqlContainer
+const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
 let collector: Collector | undefined
 let runtime: AdapterRuntime | undefined
 
 beforeAll(async () => {
+  if (skipContainers) return
   container = await new MySqlContainer('mysql:8').start()
 }, 120000)
 
 afterAll(async () => {
+  if (skipContainers) return
   await container.stop()
 })
 
@@ -22,11 +25,11 @@ afterEach(async () => {
   runtime = undefined
 })
 
-describe('mysql2 instrumentation', () => {
+describe.skipIf(skipContainers)('mysql2 instrumentation', () => {
   it('captures a promise-style query as a db child span under the request span', async () => {
     instrumentDatabases()
     const mysql = await import('mysql2/promise')
-    const connection = await mysql.createConnection(container.getConnectionUri())
+    const connection = await mysql.createConnection({ uri: container.getConnectionUri(), allowPublicKeyRetrieval: true })
 
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const { port: collectorPort } = await collector.listen()
@@ -72,7 +75,7 @@ describe('mysql2 instrumentation', () => {
   it('captures a callback-style query as a db child span under the request span', async () => {
     instrumentDatabases()
     const mysql = await import('mysql2')
-    const connection = mysql.createConnection(container.getConnectionUri())
+    const connection = mysql.createConnection({ uri: container.getConnectionUri(), allowPublicKeyRetrieval: true })
 
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const { port: collectorPort } = await collector.listen()

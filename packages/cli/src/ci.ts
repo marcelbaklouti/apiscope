@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { createCollector, resolveStore } from '@apiscope/collector'
+import { createCollector } from '@apiscope/collector'
 import { evaluateAssertions, runLoadTest, type LoadRunResult } from '@apiscope/load'
 import {
   baselineFromResults,
@@ -12,6 +12,7 @@ import {
   type BaselineFile
 } from './baseline'
 import type { ApiscopeConfig } from './config'
+import { resolveStorage } from './storage'
 import {
   renderGithubAnnotations,
   renderJUnitReport,
@@ -69,7 +70,7 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
     return { exitCode: 2, reportText: message }
   }
   const storage = options.config.collector?.storage
-  const store = storage === undefined ? undefined : await resolveStore(storage)
+  const store = await resolveStorage(storage)
   const dbPath = join(options.cwd, '.apiscope', `ci-${process.pid}-${randomUUID()}.db`)
   if (storage === undefined) mkdirSync(dirname(dbPath), { recursive: true })
   const collector = createCollector({ dbPath, port: 0, ...(store === undefined ? {} : { store }) })

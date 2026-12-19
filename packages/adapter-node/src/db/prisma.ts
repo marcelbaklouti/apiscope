@@ -68,11 +68,27 @@ function buildProcessor(): OtelSpanProcessor {
 
 let registeredProcessor: OtelSpanProcessor | null = null
 
+interface TracerSdk {
+  BasicTracerProvider: new (config: { spanProcessors: OtelSpanProcessor[] }) => unknown
+}
+
+const tracerSdkModules = ['@opentelemetry/sdk-trace', '@opentelemetry/sdk-trace-base']
+
+function loadTracerSdk(): TracerSdk {
+  let lastError: unknown
+  for (const moduleName of tracerSdkModules) {
+    try {
+      return requireOptional(moduleName) as TracerSdk
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError
+}
+
 export function enablePrismaBridge(): void {
   if (registeredProcessor !== null) return
-  const { BasicTracerProvider } = requireOptional('@opentelemetry/sdk-trace-base') as {
-    BasicTracerProvider: new (config: { spanProcessors: OtelSpanProcessor[] }) => unknown
-  }
+  const { BasicTracerProvider } = loadTracerSdk()
   const { registerInstrumentations } = requireOptional('@opentelemetry/instrumentation') as {
     registerInstrumentations: (options: { instrumentations: unknown[]; tracerProvider: unknown }) => void
   }

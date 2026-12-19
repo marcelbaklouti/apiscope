@@ -1,4 +1,5 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono'
+import { matchedRoutes } from 'hono/route'
 import {
   SpanBuffer,
   buildCapturedPayload,
@@ -42,6 +43,21 @@ function routesFromApp(app: Hono): RouteRegistryEntry[] {
     entries.push({ method: route.method, pattern: route.path })
   }
   return entries
+}
+
+const wildcardRoutePaths = new Set(['', '*', '/*'])
+
+function resolveRoutePattern(c: Context): string | null {
+  const matched = matchedRoutes(c)
+  for (let index = matched.length - 1; index >= 0; index--) {
+    const route = matched[index]
+    if (route !== undefined && route.method !== 'ALL' && !wildcardRoutePaths.has(route.path)) return route.path
+  }
+  for (let index = matched.length - 1; index >= 0; index--) {
+    const route = matched[index]
+    if (route !== undefined && !wildcardRoutePaths.has(route.path)) return route.path
+  }
+  return null
 }
 
 function headersToRecord(headers: Headers): Record<string, string> {
@@ -117,11 +133,12 @@ export function apiscopeHono(app: Hono, options: HonoAdapterOptions): { shutdown
         const path = new URL(c.req.url).pathname
         const requestPayload = capturePayload(headersToRecord(c.req.raw.headers))
         const spanContext = openSpanContext(c.req.raw.headers)
+        const routePattern = resolveRoutePattern(c)
         const span: RequestSpan = {
           id: newSpanId(),
           traceId: spanContext.traceId,
           method: c.req.method,
-          routePattern: c.req.routePath === '*' ? null : c.req.routePath,
+          routePattern,
           actualPath: path,
           statusCode: spanError !== undefined ? 500 : (c.res?.status ?? 500),
           timing: { start: startedAtWall, ttfb: null, duration: performance.now() - startedAtHighRes },

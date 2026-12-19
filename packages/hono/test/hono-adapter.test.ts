@@ -70,6 +70,18 @@ describe('apiscopeHono batch mode', () => {
     )
   })
 
+  it('records unmatched requests without a route pattern', async () => {
+    const app = await startStack('batch')
+    const response = await app.request('http://localhost/nowhere')
+    expect(response.status).toBe(404)
+    if (shutdown !== null) await shutdown()
+    shutdown = null
+    await vi.waitFor(async () => expect(await collector.store.recentSpans(10)).toHaveLength(1), { timeout: 2000 })
+    const span = (await collector.store.recentSpans(10))[0]!
+    expect(span.routePattern).toBeNull()
+    expect(span.statusCode).toBe(404)
+  })
+
   it('adopts inbound trace context', async () => {
     const app = await startStack('batch')
     const traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'

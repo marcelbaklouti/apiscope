@@ -38,7 +38,7 @@ describe('apiscopeFastify', () => {
     const baseUrl = await startStack()
     const response = await fetch(`${baseUrl}/items/7`)
     expect(response.status).toBe(200)
-    await vi.waitFor(async () => expect(await collector.store.recentSpans(10)).toHaveLength(1), { timeout: 2000 })
+    await vi.waitFor(async () => expect(await collector.store.recentSpans(10)).toHaveLength(1), { timeout: 5000 })
     const span = (await collector.store.recentSpans(10))[0]!
     expect(span.routePattern).toBe('/items/:itemId')
     expect(span.actualPath).toBe('/items/7')

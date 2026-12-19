@@ -41,7 +41,7 @@ services:
       APISCOPE_INGEST_TOKEN_WEB: ${APISCOPE_INGEST_TOKEN_WEB}
     volumes:
       - ./apiscope.config.ts:/app/apiscope.config.ts:ro
-    command: ["/app/packages/cli/dist/cli.js", "serve", "--config", "/app/apiscope.config.ts"]
+    command: ["/app/dist/cli.js", "serve", "--config", "/app/apiscope.config.ts"]
     ports:
       - "4620:4620"
 

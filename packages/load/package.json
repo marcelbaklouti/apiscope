@@ -35,19 +35,19 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@apiscope/core": "workspace:*",
-    "hdr-histogram-js": "^3.0.0",
-    "undici": "^8.0.0"
+    "hdr-histogram-js": "^3.0.1",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
-    "@types/node": "^26.1.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.9"
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.10",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

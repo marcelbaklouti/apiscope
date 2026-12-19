@@ -35,18 +35,18 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@apiscope/core": "workspace:*",
-    "pprof-format": "^2.2.2",
-    "ws": "^8.21.0"
+    "pprof-format": "^3.0.0",
+    "ws": "^8.23.3"
   },
   "peerDependencies": {
     "@prisma/instrumentation": "^7.8.0",
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^12.11.1 || ^13.0.0",
     "mongodb": "^7.4.0",
     "mysql2": "^3.22.5",
     "pg": "^8.22.0"
@@ -69,23 +69,23 @@
     }
   },
   "devDependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/sdk-trace-base": "^2.2.0",
-    "@prisma/instrumentation": "^7.8.0",
-    "@testcontainers/mongodb": "^12.0.4",
-    "@testcontainers/mysql": "^12.0.4",
-    "@testcontainers/postgresql": "^12.0.4",
-    "@types/better-sqlite3": "^7.6.13",
-    "@types/node": "^26.1.0",
-    "@types/pg": "^8.20.0",
-    "@types/ws": "^8.18.1",
     "@apiscope/collector": "workspace:*",
-    "better-sqlite3": "^12.11.1",
-    "mongodb": "^7.4.0",
-    "mysql2": "^3.22.5",
-    "pg": "^8.22.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.9"
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/sdk-trace": "^3.2.0",
+    "@prisma/instrumentation": "^7.10.1",
+    "@testcontainers/mongodb": "^12.2.3",
+    "@testcontainers/mysql": "^12.2.3",
+    "@testcontainers/postgresql": "^12.2.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "better-sqlite3": "^13.2.0",
+    "mongodb": "^7.10.1",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
+    "tsdown": "^0.23.10",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

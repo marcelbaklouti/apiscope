@@ -4,14 +4,17 @@ import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
 
 let container: StartedMongoDBContainer
+const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
 let collector: Collector | undefined
 let runtime: AdapterRuntime | undefined
 
 beforeAll(async () => {
+  if (skipContainers) return
   container = await new MongoDBContainer('mongo:7').start()
 }, 120000)
 
 afterAll(async () => {
+  if (skipContainers) return
   await container.stop()
 })
 
@@ -22,7 +25,7 @@ afterEach(async () => {
   runtime = undefined
 })
 
-describe('mongodb instrumentation', () => {
+describe.skipIf(skipContainers)('mongodb instrumentation', () => {
   it('captures a command as a db child span under the request span', async () => {
     instrumentDatabases()
     const { MongoClient } = await import('mongodb')

@@ -5,7 +5,7 @@ export type StorageConfig =
   | { driver: 'sqlite'; dbPath: string; retentionRows?: number }
   | { driver: 'clickhouse'; url: string; username?: string; password?: string; database?: string; retentionDays?: number }
 
-interface ClickHouseStoreModule {
+export interface ClickHouseStoreModule {
   ClickHouseSpanStore: new (options: {
     url: string
     username?: string
@@ -15,14 +15,23 @@ interface ClickHouseStoreModule {
   }) => SpanStore
 }
 
-export async function resolveStore(config: StorageConfig): Promise<SpanStore> {
+export interface ResolveStoreOptions {
+  loadClickHouseStore?: () => Promise<ClickHouseStoreModule>
+}
+
+async function importClickHouseStoreByName(): Promise<ClickHouseStoreModule> {
+  const clickhouseModuleName = '@apiscope/store-clickhouse'
+  return (await import(clickhouseModuleName)) as ClickHouseStoreModule
+}
+
+export async function resolveStore(config: StorageConfig, options: ResolveStoreOptions = {}): Promise<SpanStore> {
   if (config.driver === 'sqlite') {
     const store = new SqliteSpanStore(config.dbPath, config.retentionRows === undefined ? {} : { retentionRows: config.retentionRows })
     await store.init()
     return store
   }
-  const clickhouseModuleName = '@apiscope/store-clickhouse'
-  const { ClickHouseSpanStore } = (await import(clickhouseModuleName)) as ClickHouseStoreModule
+  const loadClickHouseStore = options.loadClickHouseStore ?? importClickHouseStoreByName
+  const { ClickHouseSpanStore } = await loadClickHouseStore()
   const store = new ClickHouseSpanStore({
     url: config.url,
     ...(config.username === undefined ? {} : { username: config.username }),

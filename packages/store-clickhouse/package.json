@@ -36,21 +36,21 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@apiscope/core": "workspace:*",
     "@apiscope/collector": "workspace:*",
-    "@clickhouse/client": "^1.23.0"
+    "@apiscope/core": "workspace:*",
+    "@clickhouse/client": "^1.26.0"
   },
   "devDependencies": {
     "@apiscope/collector": "workspace:*",
-    "@testcontainers/clickhouse": "^12.0.4",
-    "@types/node": "^26.1.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.9"
+    "@testcontainers/clickhouse": "^12.2.3",
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.10",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

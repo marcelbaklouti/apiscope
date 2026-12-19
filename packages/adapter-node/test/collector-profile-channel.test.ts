@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { CollectorTransport } from '@apiscope/adapter-node'
-import { createCollector, type Collector } from '../src/index'
+import { CollectorTransport } from '../src/index'
+import { createCollector, type Collector } from '@apiscope/collector'
 
 let collector: Collector
 let transport: CollectorTransport | undefined

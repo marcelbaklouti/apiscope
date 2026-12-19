@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createCollector, type Collector } from '../src/index'
-import { CollectorTransport, AdapterRuntime } from '@apiscope/adapter-node'
+import { createCollector, type Collector } from '@apiscope/collector'
+import { CollectorTransport, AdapterRuntime } from '../src/index'
 
 let collector: Collector
 let target: Server | undefined

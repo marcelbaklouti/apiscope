@@ -5,18 +5,21 @@ import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/
 import { createCollector, type Collector } from '@apiscope/collector'
 
 let container: StartedPostgreSqlContainer
+const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
 let collector: Collector
 let app: Server
 
 beforeAll(async () => {
+  if (skipContainers) return
   container = await new PostgreSqlContainer('postgres:16').start()
 }, 120000)
 
 afterAll(async () => {
+  if (skipContainers) return
   await container.stop()
 })
 
-describe('pg instrumentation', () => {
+describe.skipIf(skipContainers)('pg instrumentation', () => {
   it('captures a query as a db child span under the request span', async () => {
     instrumentDatabases()
     const { Pool } = await import('pg')

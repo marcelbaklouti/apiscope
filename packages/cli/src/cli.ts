@@ -10,13 +10,10 @@ import {
   createTailSampler,
   createTokenIngestAuthenticator,
   createValkeyLiveTransport,
-  resolveStore,
   type CollectorOptions,
   type DashboardAuthenticator,
   type LiveTransport,
-  type Sampler,
-  type SpanStore,
-  type StorageConfig
+  type Sampler
 } from '@apiscope/collector'
 import { createCollectorClient, startHttpServer, startStdioServer } from '@apiscope/mcp'
 import { runCi } from './ci'
@@ -24,6 +21,7 @@ import { ConfigError, loadConfig, type ApiscopeConfig, type OtlpConfig, type Pro
 import { generateScenarioCommand } from './generate-scenario'
 import { alreadyInstrumented, detectFramework, openBrowser, shouldOpenBrowser } from './onboarding'
 import { resolveSecret } from './secrets'
+import { resolveStorage } from './storage'
 
 export type CliInvocation =
   | { command: 'dev'; configPath: string | null; open: boolean }
@@ -117,19 +115,6 @@ export async function resolveConfig(configPath: string | null, cwd: string): Pro
   const effectivePath = configPath ?? join(cwd, 'apiscope.config.ts')
   if (configPath === null && !existsSync(effectivePath)) return {}
   return loadConfig(effectivePath)
-}
-
-export async function resolveStorage(storage: StorageConfig | undefined): Promise<SpanStore | undefined> {
-  if (storage === undefined) return undefined
-  if (storage.driver === 'sqlite') return resolveStore(storage)
-  return resolveStore({
-    driver: 'clickhouse',
-    url: resolveSecret(storage.url),
-    ...(storage.username === undefined ? {} : { username: resolveSecret(storage.username) }),
-    ...(storage.password === undefined ? {} : { password: resolveSecret(storage.password) }),
-    ...(storage.database === undefined ? {} : { database: storage.database }),
-    ...(storage.retentionDays === undefined ? {} : { retentionDays: storage.retentionDays })
-  })
 }
 
 async function resolveDashboardAuth(production: ProductionConfig | undefined): Promise<DashboardAuthenticator | undefined> {

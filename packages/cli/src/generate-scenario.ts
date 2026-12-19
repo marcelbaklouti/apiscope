@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { RequestSpan } from '@apiscope/core'
 import { generateScenario, type GeneratedScenario } from '@apiscope/load'
-import { resolveConfig, resolveStorage } from './cli'
+import { resolveConfig } from './cli'
+import { resolveStorage } from './storage'
 
 const localCollectorScenarioUrl = 'http://127.0.0.1:4620/api/scenario'
 const durationUnitMs: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000 }

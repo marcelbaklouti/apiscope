@@ -38,7 +38,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "build:binary": "pkg --config pkg.config.json dist/cli.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
@@ -50,13 +50,16 @@
     "@apiscope/load": "workspace:*",
     "@apiscope/mcp": "workspace:*",
     "jiti": "^2.7.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@apiscope/store-clickhouse": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.1.0",
-    "@yao-pkg/pkg": "^6.21.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.9"
+    "@types/node": "^26.6.12",
+    "@yao-pkg/pkg": "^6.26.3",
+    "tsdown": "^0.23.10",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

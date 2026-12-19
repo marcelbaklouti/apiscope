@@ -35,7 +35,7 @@ The pnpm workspace does not exist until Plan 1 runs. Once scaffolded:
 
 ```bash
 pnpm install
-pnpm build          # pnpm -r build     (tsup: esm + cjs + dts per package)
+pnpm build          # pnpm -r build     (tsdown: esm + cjs + dts per package)
 pnpm test           # pnpm -r test      (vitest run per package)
 pnpm typecheck      # pnpm -r typecheck (tsc --noEmit)
 ```
@@ -90,7 +90,7 @@ pnpm --filter @apiscope/core build
 
 ## Conventions (every plan restates these)
 
-- **Node >= 24.** TypeScript `strict` plus `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. ESM sources, dual ESM+CJS output via tsup.
+- **Node >= 24.** TypeScript `strict` plus `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. ESM sources, dual ESM+CJS output via tsdown.
 - **No code comments** — use readable variable names instead.
 - **Conventional commit messages** (the exact message is given at the end of each plan task).
 - MIT license; packages publish under `@apiscope` with `publishConfig.access: public`. Changesets drives versioning. The Next.js fixture stays private and is never published.
