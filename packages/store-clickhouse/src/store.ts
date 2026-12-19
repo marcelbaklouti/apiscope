@@ -2,11 +2,12 @@ import { createClient, type ClickHouseClient } from '@clickhouse/client'
 import type { ChildSpan, RequestSpan, RouteRegistryEntry } from '@apiscope/core'
 import type {
   RouteStats,
+  SpanFilter,
   SpanStore,
   StoredLoadRun,
   StoredLoadRunSummary
 } from '@apiscope/collector'
-import { schemaStatements } from './schema'
+import { assertClickHouseIdentifier, assertRetentionDays, schemaStatements } from './schema'
 
 export interface ClickHouseStoreOptions {
   url: string
@@ -56,6 +57,68 @@ function rowToSpan(row: SpanRow): RequestSpan {
   return span
 }
 
+interface ChildSpanRow {
+  id: string
+  parent_span_id: string
+  trace_id: string
+  kind: string
+  url: string | null
+  method: string | null
+  status_code: number | null
+  start_time: number
+  ttfb: number | null
+  duration: number
+  error_json: string | null
+  db_system: string | null
+  db_statement: string | null
+  db_operation: string | null
+  db_target: string | null
+  db_row_count: number | string | null
+}
+
+function rowToChildSpan(row: ChildSpanRow): ChildSpan {
+  const base = {
+    id: row.id,
+    parentSpanId: row.parent_span_id,
+    traceId: row.trace_id,
+    timing: { start: Number(row.start_time), ttfb: row.ttfb === null ? null : Number(row.ttfb), duration: Number(row.duration) },
+    ...(row.error_json === null ? {} : { error: JSON.parse(row.error_json) })
+  }
+  if (row.kind === 'db') {
+    return {
+      ...base,
+      kind: 'db' as const,
+      system: row.db_system ?? '',
+      statement: row.db_statement ?? '',
+      operation: row.db_operation ?? '',
+      target: row.db_target,
+      rowCount: row.db_row_count === null ? null : Number(row.db_row_count)
+    }
+  }
+  return {
+    ...base,
+    kind: 'fetch' as const,
+    url: row.url ?? '',
+    method: row.method ?? '',
+    statusCode: row.status_code === null ? null : Number(row.status_code)
+  }
+}
+
+const CHILD_SPAN_LOOKUP_CHUNK_SIZE = 500
+const SPAN_ROW_LOOKUP_CHUNK_SIZE = 1000
+const NEWEST_SPAN_WINDOWS_MS: Array<number | null> = [60_000, 600_000, 6_000_000, 60_000_000, 600_000_000, null]
+
+type QueryParameters = Record<string, string | number>
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`)
+}
+
+interface SpanKey {
+  start_time: number
+  id: string
+}
+
 export class ClickHouseSpanStore implements SpanStore {
   readonly recoveredFromCorruption = false
   private readonly client: ClickHouseClient
@@ -63,8 +126,8 @@ export class ClickHouseSpanStore implements SpanStore {
   private readonly retentionDays: number | null
 
   constructor(options: ClickHouseStoreOptions) {
-    this.database = options.database ?? 'apiscope'
-    this.retentionDays = options.retentionDays === undefined ? 30 : options.retentionDays
+    this.database = assertClickHouseIdentifier(options.database ?? 'apiscope', 'database')
+    this.retentionDays = assertRetentionDays(options.retentionDays === undefined ? 30 : options.retentionDays)
     this.client = createClient({
       url: options.url,
       ...(options.username === undefined ? {} : { username: options.username }),
@@ -167,21 +230,120 @@ export class ClickHouseSpanStore implements SpanStore {
   }
 
   async recentSpans(limit: number): Promise<RequestSpan[]> {
-    const result = await this.client.query({
-      query: `SELECT * FROM ${this.database}.spans ORDER BY start_time DESC, id DESC LIMIT {limit:UInt32}`,
-      query_params: { limit },
-      format: 'JSONEachRow'
-    })
-    return ((await result.json()) as SpanRow[]).map(rowToSpan)
+    return this.newestSpans([], {}, limit, undefined)
   }
 
   async spansByLoadRun(loadRunId: string, limit: number): Promise<RequestSpan[]> {
+    return this.newestSpans(['load_run_id = {loadRunId:String}'], { loadRunId }, limit, undefined)
+  }
+
+  private async latestStartTime(): Promise<number | null> {
     const result = await this.client.query({
-      query: `SELECT * FROM ${this.database}.spans WHERE load_run_id = {loadRunId:String} ORDER BY start_time DESC, id DESC LIMIT {limit:UInt32}`,
-      query_params: { loadRunId, limit },
+      query: `SELECT max(start_time) AS latest, count() AS total FROM ${this.database}.spans`,
       format: 'JSONEachRow'
     })
-    return ((await result.json()) as SpanRow[]).map(rowToSpan)
+    const rows = (await result.json()) as Array<{ latest: number; total: string | number }>
+    const first = rows[0]
+    if (first === undefined || Number(first.total) === 0) return null
+    return Number(first.latest)
+  }
+
+  private async newestSpans(conditions: string[], queryParams: QueryParameters, limit: number, before: number | undefined): Promise<RequestSpan[]> {
+    if (limit <= 0) return []
+    const latestStored = await this.latestStartTime()
+    if (latestStored === null) return []
+    const latest = before === undefined ? latestStored : Math.min(latestStored, before)
+    for (const windowMs of NEWEST_SPAN_WINDOWS_MS) {
+      const windowConditions = windowMs === null ? conditions : [...conditions, 'start_time >= {windowLowerBound:Float64}']
+      const whereClause = windowConditions.length === 0 ? '' : `WHERE ${windowConditions.join(' AND ')}`
+      const keyResult = await this.client.query({
+        query: `SELECT start_time, id FROM ${this.database}.spans ${whereClause} ORDER BY start_time DESC, id DESC LIMIT {limit:UInt32}`,
+        query_params: windowMs === null ? { ...queryParams, limit } : { ...queryParams, limit, windowLowerBound: latest - windowMs },
+        format: 'JSONEachRow'
+      })
+      const keys = (await keyResult.json()) as SpanKey[]
+      if (keys.length < limit && windowMs !== null) continue
+      return this.spansForKeys(keys)
+    }
+    return []
+  }
+
+  private async spansForKeys(keys: SpanKey[]): Promise<RequestSpan[]> {
+    if (keys.length === 0) return []
+    const rowsById = new Map<string, SpanRow>()
+    for (let offset = 0; offset < keys.length; offset += SPAN_ROW_LOOKUP_CHUNK_SIZE) {
+      const chunk = keys.slice(offset, offset + SPAN_ROW_LOOKUP_CHUNK_SIZE)
+      let earliest = Number.POSITIVE_INFINITY
+      let latest = Number.NEGATIVE_INFINITY
+      for (const key of chunk) {
+        const startTime = Number(key.start_time)
+        if (startTime < earliest) earliest = startTime
+        if (startTime > latest) latest = startTime
+      }
+      const result = await this.client.query({
+        query: `SELECT * FROM ${this.database}.spans
+          WHERE id IN {ids:Array(String)} AND start_time >= {earliest:Float64} AND start_time <= {latest:Float64}`,
+        query_params: { ids: chunk.map((key) => key.id), earliest, latest },
+        format: 'JSONEachRow'
+      })
+      for (const row of (await result.json()) as SpanRow[]) rowsById.set(`${Number(row.start_time)}\u0000${row.id}`, row)
+    }
+    const spans: RequestSpan[] = []
+    for (const key of keys) {
+      const row = rowsById.get(`${Number(key.start_time)}\u0000${key.id}`)
+      if (row !== undefined) spans.push(rowToSpan(row))
+    }
+    return spans
+  }
+
+  async searchSpans(filter: SpanFilter, limit: number): Promise<RequestSpan[]> {
+    const conditions: string[] = []
+    const queryParams: QueryParameters = {}
+    if (filter.method !== undefined) {
+      conditions.push('method = {method:String}')
+      queryParams.method = filter.method
+    }
+    if (filter.routePattern !== undefined) {
+      conditions.push('route_pattern = {routePattern:String}')
+      queryParams.routePattern = filter.routePattern
+    }
+    if (filter.statusClass !== undefined) {
+      const lowerBound = Number(filter.statusClass[0]) * 100
+      conditions.push('status_code >= {statusLowerBound:UInt16} AND status_code < {statusUpperBound:UInt16}')
+      queryParams.statusLowerBound = lowerBound
+      queryParams.statusUpperBound = lowerBound + 100
+    }
+    if (filter.statusCode !== undefined) {
+      conditions.push('status_code = {statusCode:UInt16}')
+      queryParams.statusCode = filter.statusCode
+    }
+    if (filter.minDurationMs !== undefined) {
+      conditions.push('duration >= {minDurationMs:Float64}')
+      queryParams.minDurationMs = filter.minDurationMs
+    }
+    if (filter.appName !== undefined) {
+      conditions.push('app_name = {appName:String}')
+      queryParams.appName = filter.appName
+    }
+    if (filter.pathContains !== undefined && filter.pathContains !== '') {
+      conditions.push('actual_path LIKE {pathPattern:String}')
+      queryParams.pathPattern = `%${escapeLikePattern(filter.pathContains)}%`
+    }
+    if (filter.loadRunId !== undefined) {
+      conditions.push('load_run_id = {loadRunId:String}')
+      queryParams.loadRunId = filter.loadRunId
+    }
+    if (filter.errorsOnly === true) conditions.push('(status_code >= 500 OR error_json IS NOT NULL)')
+    if (filter.before !== undefined) {
+      conditions.push('start_time < {before:Float64}')
+      queryParams.before = filter.before
+    }
+    return this.newestSpans(conditions, queryParams, limit, filter.before)
+  }
+
+  async clearSpans(): Promise<void> {
+    await this.client.command({ query: `TRUNCATE TABLE IF EXISTS ${this.database}.child_spans` })
+    await this.client.command({ query: `TRUNCATE TABLE IF EXISTS ${this.database}.spans` })
   }
 
   async spanById(id: string): Promise<{ span: RequestSpan; childSpans: ChildSpan[] } | null> {
@@ -198,52 +360,28 @@ export class ClickHouseSpanStore implements SpanStore {
       query_params: { id },
       format: 'JSONEachRow'
     })
-    const childRows = (await childResult.json()) as Array<{
-      id: string
-      parent_span_id: string
-      trace_id: string
-      kind: string
-      url: string | null
-      method: string | null
-      status_code: number | null
-      start_time: number
-      ttfb: number | null
-      duration: number
-      error_json: string | null
-      db_system: string | null
-      db_statement: string | null
-      db_operation: string | null
-      db_target: string | null
-      db_row_count: number | string | null
-    }>
-    const childSpans: ChildSpan[] = childRows.map((row) => {
-      const base = {
-        id: row.id,
-        parentSpanId: row.parent_span_id,
-        traceId: row.trace_id,
-        timing: { start: Number(row.start_time), ttfb: row.ttfb === null ? null : Number(row.ttfb), duration: Number(row.duration) },
-        ...(row.error_json === null ? {} : { error: JSON.parse(row.error_json) })
-      }
-      if (row.kind === 'db') {
-        return {
-          ...base,
-          kind: 'db' as const,
-          system: row.db_system ?? '',
-          statement: row.db_statement ?? '',
-          operation: row.db_operation ?? '',
-          target: row.db_target,
-          rowCount: row.db_row_count === null ? null : Number(row.db_row_count)
-        }
-      }
-      return {
-        ...base,
-        kind: 'fetch' as const,
-        url: row.url ?? '',
-        method: row.method ?? '',
-        statusCode: row.status_code === null ? null : Number(row.status_code)
-      }
-    })
+    const childRows = (await childResult.json()) as ChildSpanRow[]
+    const childSpans = childRows.map(rowToChildSpan)
     return { span: rowToSpan(first), childSpans }
+  }
+
+  async childSpansByParentIds(parentSpanIds: readonly string[]): Promise<Map<string, ChildSpan[]>> {
+    const childrenByParent = new Map<string, ChildSpan[]>()
+    for (let offset = 0; offset < parentSpanIds.length; offset += CHILD_SPAN_LOOKUP_CHUNK_SIZE) {
+      const chunk = parentSpanIds.slice(offset, offset + CHILD_SPAN_LOOKUP_CHUNK_SIZE)
+      const result = await this.client.query({
+        query: `SELECT * FROM ${this.database}.child_spans WHERE parent_span_id IN {ids:Array(String)} ORDER BY parent_span_id, start_time ASC`,
+        query_params: { ids: chunk },
+        format: 'JSONEachRow'
+      })
+      const rows = (await result.json()) as ChildSpanRow[]
+      for (const row of rows) {
+        const siblings = childrenByParent.get(row.parent_span_id)
+        if (siblings === undefined) childrenByParent.set(row.parent_span_id, [rowToChildSpan(row)])
+        else siblings.push(rowToChildSpan(row))
+      }
+    }
+    return childrenByParent
   }
 
   async routeStats(): Promise<RouteStats[]> {
@@ -251,9 +389,7 @@ export class ClickHouseSpanStore implements SpanStore {
       query: `SELECT route_pattern AS routePattern, method,
         count() AS count,
         countIf(status_code >= 500) AS errorCount,
-        quantile(0.5)(duration) AS p50,
-        quantile(0.95)(duration) AS p95,
-        quantile(0.99)(duration) AS p99
+        quantiles(0.5, 0.95, 0.99)(duration) AS percentiles
         FROM ${this.database}.spans GROUP BY route_pattern, method ORDER BY count DESC`,
       format: 'JSONEachRow'
     })
@@ -262,18 +398,16 @@ export class ClickHouseSpanStore implements SpanStore {
       method: string
       count: string
       errorCount: string
-      p50: number
-      p95: number
-      p99: number
+      percentiles: number[]
     }>
     return rows.map((row) => ({
       routePattern: row.routePattern,
       method: row.method,
       count: Number(row.count),
       errorCount: Number(row.errorCount),
-      p50: Number(row.p50),
-      p95: Number(row.p95),
-      p99: Number(row.p99)
+      p50: Number(row.percentiles[0] ?? 0),
+      p95: Number(row.percentiles[1] ?? 0),
+      p99: Number(row.percentiles[2] ?? 0)
     }))
   }
 

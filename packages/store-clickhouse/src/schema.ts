@@ -1,4 +1,31 @@
-export function schemaStatements(database: string, retentionDays: number | null): string[] {
+const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+export function assertClickHouseIdentifier(name: string, label: string): string {
+  if (!identifierPattern.test(name)) {
+    throw new Error(`invalid clickhouse ${label} name ${JSON.stringify(name)}: expected letters, digits and underscores, not starting with a digit`)
+  }
+  return name
+}
+
+export function assertRetentionDays(retentionDays: number | null): number | null {
+  if (retentionDays === null) return null
+  if (!Number.isSafeInteger(retentionDays) || retentionDays < 1) {
+    throw new Error(`invalid clickhouse retentionDays ${String(retentionDays)}: expected a positive integer or null`)
+  }
+  return retentionDays
+}
+
+const spansStartTimeIndex = 'idx_spans_start_time start_time TYPE minmax GRANULARITY 1'
+const spansIdIndex = 'idx_spans_id id TYPE bloom_filter(0.001) GRANULARITY 1'
+const spansActualPathIndex = 'idx_spans_actual_path actual_path TYPE ngrambf_v1(4, 4096, 3, 0) GRANULARITY 1'
+const routeStatsProjection = `route_stats (
+      SELECT route_pattern, method, count(), countIf(status_code >= 500), quantiles(0.5, 0.95, 0.99)(duration)
+      GROUP BY route_pattern, method
+    )`
+
+export function schemaStatements(databaseName: string, retentionDaysInput: number | null): string[] {
+  const database = assertClickHouseIdentifier(databaseName, 'database')
+  const retentionDays = assertRetentionDays(retentionDaysInput)
   const spansTtl = retentionDays === null ? '' : `\n    TTL toDate(fromUnixTimestamp64Milli(toInt64(start_time))) + INTERVAL ${retentionDays} DAY`
   const childSpansTtl = retentionDays === null ? '' : `\n    TTL toDate(fromUnixTimestamp64Milli(toInt64(start_time))) + INTERVAL ${retentionDays} DAY`
   return [
@@ -21,7 +48,11 @@ export function schemaStatements(database: string, retentionDays: number | null)
       request_json Nullable(String),
       response_json Nullable(String),
       app_name String,
-      inserted_at DateTime DEFAULT now()
+      inserted_at DateTime DEFAULT now(),
+      INDEX ${spansStartTimeIndex},
+      INDEX ${spansIdIndex},
+      INDEX ${spansActualPathIndex},
+      PROJECTION ${routeStatsProjection}
     ) ENGINE = MergeTree
     PARTITION BY toDate(fromUnixTimestamp64Milli(toInt64(start_time)))
     ORDER BY (app_name, route_pattern, method, start_time, id)${spansTtl}
@@ -47,6 +78,10 @@ export function schemaStatements(database: string, retentionDays: number | null)
     ) ENGINE = MergeTree
     PARTITION BY toDate(fromUnixTimestamp64Milli(toInt64(start_time)))
     ORDER BY (parent_span_id, start_time, id)${childSpansTtl}`,
+    `ALTER TABLE ${database}.spans ADD INDEX IF NOT EXISTS ${spansStartTimeIndex}`,
+    `ALTER TABLE ${database}.spans ADD INDEX IF NOT EXISTS ${spansIdIndex}`,
+    `ALTER TABLE ${database}.spans ADD INDEX IF NOT EXISTS ${spansActualPathIndex}`,
+    `ALTER TABLE ${database}.spans ADD PROJECTION IF NOT EXISTS ${routeStatsProjection}`,
     `CREATE TABLE IF NOT EXISTS ${database}.routes (
       app_name String,
       method String,

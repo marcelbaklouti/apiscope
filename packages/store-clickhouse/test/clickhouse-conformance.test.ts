@@ -3,25 +3,41 @@ import { ClickHouseContainer, type StartedClickHouseContainer } from '@testconta
 import { runStoreConformance } from '@apiscope/collector/testing'
 import { ClickHouseSpanStore } from '../src/store'
 
-describe.skipIf(process.env.APISCOPE_SKIP_CONTAINERS === 'true')('clickhouse store', () => {
-  let container: StartedClickHouseContainer
-  let baseUrl = ''
+interface ClickHouseConnection {
+  url: string
+  username: string
+  password: string
+}
+
+const externalUrl = process.env.APISCOPE_CLICKHOUSE_URL
+
+describe.skipIf(process.env.APISCOPE_SKIP_CONTAINERS === 'true' && externalUrl === undefined)('clickhouse store', () => {
+  let container: StartedClickHouseContainer | undefined
+  let connection: ClickHouseConnection = { url: '', username: '', password: '' }
 
   beforeAll(async () => {
+    if (externalUrl !== undefined) {
+      connection = {
+        url: externalUrl,
+        username: process.env.APISCOPE_CLICKHOUSE_USER ?? 'default',
+        password: process.env.APISCOPE_CLICKHOUSE_PASSWORD ?? ''
+      }
+      return
+    }
     container = await new ClickHouseContainer('clickhouse/clickhouse-server:24.8').start()
-    baseUrl = container.getHttpUrl()
+    connection = { url: container.getHttpUrl(), username: container.getUsername(), password: container.getPassword() }
   }, 120000)
 
   afterAll(async () => {
-    await container.stop()
+    await container?.stop()
   })
 
   runStoreConformance(
     async () =>
       new ClickHouseSpanStore({
-        url: baseUrl,
-        username: container.getUsername(),
-        password: container.getPassword(),
+        url: connection.url,
+        username: connection.username,
+        password: connection.password,
         database: `apiscope_${Math.random().toString(36).slice(2)}`,
         syncInserts: true,
         retentionDays: null
