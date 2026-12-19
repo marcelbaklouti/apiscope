@@ -1,8 +1,10 @@
-import { credentials, loadPackageDefinition, type ChannelCredentials, type ServiceClientConstructor } from '@grpc/grpc-js'
+import { credentials, loadPackageDefinition, type ChannelCredentials, type ChannelOptions, type ServiceClientConstructor } from '@grpc/grpc-js'
 import { loadSync } from '@grpc/proto-loader'
 import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from 'node:http'
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
+import { checkServerIdentity } from 'node:tls'
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import { spansToExportRequest } from './mapping'
 import { encodeExportRequest, protoRootDirectory } from './proto'
@@ -176,14 +178,29 @@ function createHttpProtobufExporter(config: OtlpExportConfig, endpoint: Resolved
   }
 }
 
-function grpcChannelCredentials(config: OtlpExportConfig, endpoint: ResolvedEndpoint): ChannelCredentials {
+const IP_LITERAL_SERVER_NAME = 'ip-literal.invalid'
+
+function hostOfTarget(target: string): string {
+  if (target.startsWith('[')) return target.slice(1, target.indexOf(']'))
+  const lastColon = target.lastIndexOf(':')
+  return lastColon === -1 ? target : target.slice(0, lastColon)
+}
+
+function grpcChannelCredentials(config: OtlpExportConfig, endpoint: ResolvedEndpoint, host: string): ChannelCredentials {
   if (!endpoint.secure) return credentials.createInsecure()
   const tls = config.tls
+  const verifyOptions = isIP(host) === 0 ? {} : { checkServerIdentity: (_serverName: string, certificate: Parameters<typeof checkServerIdentity>[1]) => checkServerIdentity(host, certificate) }
   return credentials.createSsl(
     tls?.ca === undefined ? null : Buffer.from(tls.ca),
     tls?.key === undefined ? null : Buffer.from(tls.key),
-    tls?.cert === undefined ? null : Buffer.from(tls.cert)
+    tls?.cert === undefined ? null : Buffer.from(tls.cert),
+    verifyOptions
   )
+}
+
+function grpcChannelOptions(endpoint: ResolvedEndpoint, host: string): ChannelOptions {
+  if (!endpoint.secure || isIP(host) === 0) return {}
+  return { 'grpc.ssl_target_name_override': IP_LITERAL_SERVER_NAME }
 }
 
 function createGrpcExporter(config: OtlpExportConfig, endpoint: ResolvedEndpoint): OtlpExporter {
@@ -201,7 +218,8 @@ function createGrpcExporter(config: OtlpExportConfig, endpoint: ResolvedEndpoint
   }
   const TraceServiceClient = packageDefinition.opentelemetry.proto.collector.trace.v1.TraceService
   const target = endpoint.authorityAndPath.split('/')[0] ?? endpoint.authorityAndPath
-  const client = new TraceServiceClient(target, grpcChannelCredentials(config, endpoint)) as unknown as TraceServiceClient
+  const host = hostOfTarget(target)
+  const client = new TraceServiceClient(target, grpcChannelCredentials(config, endpoint, host), grpcChannelOptions(endpoint, host)) as unknown as TraceServiceClient
   return {
     async export(spans, childSpans) {
       try {

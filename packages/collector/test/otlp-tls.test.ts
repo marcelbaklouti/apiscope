@@ -164,7 +164,7 @@ describeIfOpenssl('otlp grpc transport security', () => {
 
   it('serves TLS with the configured key and certificate', async () => {
     const port = await startReceiver({ key: serverPair.key, cert: serverPair.cert })
-    const client = traceServiceClient(`127.0.0.1:${port}`, credentials.createSsl(Buffer.from(authority.cert)))
+    const client = traceServiceClient(`localhost:${port}`, credentials.createSsl(Buffer.from(authority.cert)))
     expect(await exportOnce(client)).toBeNull()
     client.close()
     expect(ingestedSpans[0]?.spans[0]?.routePattern).toBe('/tls')
@@ -189,18 +189,18 @@ describeIfOpenssl('otlp grpc transport security', () => {
 
   it('requires a client certificate from the configured CA when mutual TLS is configured', async () => {
     const port = await startReceiver({ key: serverPair.key, cert: serverPair.cert, ca: authority.cert, requestCert: true })
-    const anonymousClient = traceServiceClient(`127.0.0.1:${port}`, credentials.createSsl(Buffer.from(authority.cert)))
+    const anonymousClient = traceServiceClient(`localhost:${port}`, credentials.createSsl(Buffer.from(authority.cert)))
     expect((await exportOnce(anonymousClient))?.code).toBe(status.UNAVAILABLE)
     anonymousClient.close()
     const foreignClient = traceServiceClient(
-      `127.0.0.1:${port}`,
+      `localhost:${port}`,
       credentials.createSsl(Buffer.from(authority.cert), Buffer.from(foreignClientPair.key), Buffer.from(foreignClientPair.cert))
     )
     expect((await exportOnce(foreignClient))?.code).toBe(status.UNAVAILABLE)
     foreignClient.close()
     expect(ingestedSpans).toHaveLength(0)
     const trustedClient = traceServiceClient(
-      `127.0.0.1:${port}`,
+      `localhost:${port}`,
       credentials.createSsl(Buffer.from(authority.cert), Buffer.from(clientPair.key), Buffer.from(clientPair.cert))
     )
     expect(await exportOnce(trustedClient)).toBeNull()
@@ -241,6 +241,17 @@ describeIfOpenssl('otlp grpc transport security', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     const port = await startReceiver({ key: serverPair.key, cert: serverPair.cert })
     const exporter = createOtlpExporter({ endpoint: `https://127.0.0.1:${port}`, protocol: 'grpc', serviceName: 'demo' })
+    await exporter.export([exportedSpan], [])
+    await exporter.shutdown()
+    expect(ingestedSpans).toHaveLength(0)
+    expect(errorLog).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a grpc endpoint whose certificate does not name its IP address', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const hostnameOnlyPair = generateLeaf('hostname-only-server', authority, 'DNS:localhost')
+    const port = await startReceiver({ key: hostnameOnlyPair.key, cert: hostnameOnlyPair.cert })
+    const exporter = createOtlpExporter({ endpoint: `https://127.0.0.1:${port}`, protocol: 'grpc', serviceName: 'demo', tls: { ca: authority.cert } })
     await exporter.export([exportedSpan], [])
     await exporter.shutdown()
     expect(ingestedSpans).toHaveLength(0)
