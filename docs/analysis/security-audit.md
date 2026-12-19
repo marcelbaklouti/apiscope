@@ -2,37 +2,37 @@
 
 Date: 2026-12-19. Scope: every package under `packages/`, `deploy/`, `Dockerfile`, `.github/workflows`.
 
-Each finding below lists severity, location, the exploit scenario that was verified, and the fix. The **Status** column in the summary is kept up to date as fixes land.
+Each finding below lists severity, location, the exploit scenario that was verified, and the fix. Every finding is fixed in 0.2.0. Upgrade notes for the changes that need configuration are in `docs/releases/0.2.0.md`.
 
 ## Summary
 
 | ID | Severity | Finding | Status |
 | --- | --- | --- | --- |
-| F1 | Critical | Cross-site `POST /api/load-runs` executes an arbitrary local module via `hooksModule` | Open |
-| F2 | High | Load-target allowlist (`allowRemoteHosts`) is supplied by the caller: SSRF and drive-by load generation | Open |
-| F3 | High | Cross-site WebSocket hijacking of `/ws/live` and `/ws/ingest` | Open |
-| F4 | High | DNS rebinding: no `Host` validation on the loopback collector | Open |
-| F5 | High | Unhandled exceptions crash the collector (pre-auth) | Open |
-| F6 | High | OIDC mode admits every identity the issuer authenticates | Open |
-| F7 | High | Proxy auth trusts the identity header from any client | Open |
-| F8 | Medium | Unbounded request bodies, WebSocket payloads and profiling duration | Open |
-| F9 | Medium | Redaction gaps (API-key headers, query-string secrets in child-span URLs) | Open |
-| F10 | Medium | gRPC OTLP receiver and exporter always run in plaintext | Open |
-| F11 | Medium | Ingest auth `none` allowed on public binds; first-party clients cannot send a token | Open |
-| F12 | Medium | MCP: unrestricted load tool and DNS-rebindable HTTP transport | Open |
-| F13 | Medium | Weak or placeholder session secrets accepted; JWT verify without algorithm pinning | Open |
-| F14 | Medium | Valkey credentials silently dropped | Open |
-| F15 | Medium | Container runs as root; Helm chart without `securityContext` | Open |
-| F16 | Low | OIDC state not bound to the browser; pending-state flooding | Open |
-| F17 | Low | Password login: username enumeration timing, no throttling, login CSRF | Open |
-| F18 | Low | `/metrics` label cardinality unbounded | Open |
-| F19 | Low | Profiling channel spoofing (predictable request ids) | Open |
-| F20 | Low | Generated scenarios can leak captured bodies; unescaped `baseUrl` in generated TypeScript | Open |
-| F21 | Low | Local database created without `.gitignore` | Open |
-| F22 | Low | GitHub Actions pinned by tag, broad token permissions | Open |
-| F23 | Low | pg instrumentation changes the return type of `query()` for submittables | Open |
-| F24 | Info | Token length leak in ingest token compare; ClickHouse identifier not validated | Open |
-| A1 | High (build-time only) | `tar` advisories via `@yao-pkg/pkg` | Open |
+| F1 | Critical | Cross-site `POST /api/load-runs` executes an arbitrary local module via `hooksModule` | Fixed |
+| F2 | High | Load-target allowlist (`allowRemoteHosts`) is supplied by the caller: SSRF and drive-by load generation | Fixed |
+| F3 | High | Cross-site WebSocket hijacking of `/ws/live` and `/ws/ingest` | Fixed |
+| F4 | High | DNS rebinding: no `Host` validation on the loopback collector | Fixed |
+| F5 | High | Unhandled exceptions crash the collector (pre-auth) | Fixed |
+| F6 | High | OIDC mode admits every identity the issuer authenticates | Fixed |
+| F7 | High | Proxy auth trusts the identity header from any client | Fixed |
+| F8 | Medium | Unbounded request bodies, WebSocket payloads and profiling duration | Fixed |
+| F9 | Medium | Redaction gaps (API-key headers, query-string secrets in child-span URLs) | Fixed |
+| F10 | Medium | gRPC OTLP receiver and exporter always run in plaintext | Fixed |
+| F11 | Medium | Ingest auth `none` allowed on public binds; first-party clients cannot send a token | Fixed |
+| F12 | Medium | MCP: unrestricted load tool and DNS-rebindable HTTP transport | Fixed |
+| F13 | Medium | Weak or placeholder session secrets accepted; JWT verify without algorithm pinning | Fixed |
+| F14 | Medium | Valkey credentials silently dropped | Fixed |
+| F15 | Medium | Container runs as root; Helm chart without `securityContext` | Fixed |
+| F16 | Low | OIDC state not bound to the browser; pending-state flooding | Fixed |
+| F17 | Low | Password login: username enumeration timing, no throttling, login CSRF | Fixed |
+| F18 | Low | `/metrics` label cardinality unbounded | Fixed |
+| F19 | Low | Profiling channel spoofing (predictable request ids) | Fixed |
+| F20 | Low | Generated scenarios can leak captured bodies; unescaped `baseUrl` in generated TypeScript | Fixed |
+| F21 | Low | Local database created without `.gitignore` | Fixed |
+| F22 | Low | GitHub Actions pinned by tag, broad token permissions | Fixed |
+| F23 | Low | pg instrumentation changes the return type of `query()` for submittables | Fixed |
+| F24 | Info | Token length leak in ingest token compare; ClickHouse identifier not validated | Fixed |
+| A1 | High (build-time only) | `tar` advisories via `@yao-pkg/pkg` | Fixed |
 
 ## Findings
 
@@ -58,7 +58,7 @@ Each finding below lists severity, location, the exploit scenario that was verif
 
 - **Location:** `collector/src/server.ts`, `collector/src/websocket.ts`.
 - **Exploit:** a rebound hostname reached the API with `Host: evil.example:4620` and could read captured traffic same-origin.
-- **Fix:** on a loopback bind only `127.0.0.1`, `localhost` and `[::1]` (with the bound port) are accepted as `Host`; other binds accept only configured `allowedHosts`. Responses carry `X-Content-Type-Options: nosniff`, `Content-Security-Policy: frame-ancestors 'none'`, `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy: no-referrer`.
+- **Fix:** the collector answers `421` when the `Host` header names an unknown host. On a loopback bind, `127.0.0.1`, `localhost` and `[::1]` are accepted, plus every entry of `collector.allowedHosts`. On a non-loopback bind the check applies as soon as `collector.allowedHosts` is configured; without it, a public bind relies on ingest and dashboard authentication. Only the hostname is compared, not the port. Responses carry `X-Content-Type-Options: nosniff`, `Content-Security-Policy: frame-ancestors 'none'`, `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy: no-referrer`.
 
 ### F5 High: collector crash on malformed input
 

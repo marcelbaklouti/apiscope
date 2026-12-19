@@ -1,33 +1,45 @@
 # apiscope
 
-Free, local-first API observability and load testing for JavaScript frameworks — a route explorer, a live request inspector with latency waterfalls, a coordinated-omission-safe load engine, and CI latency budgets. No account, no cloud, your request data never leaves your machine.
+See every request your JavaScript API handles, find out why it is slow or failing, and keep it fast with load tests and CI budgets. apiscope runs on your machine, needs no account and sends no data anywhere.
+
+Works with Next.js (App and Pages Router), Express, Fastify, NestJS and Hono.
 
 [![npm](https://img.shields.io/npm/v/apiscope.svg)](https://www.npmjs.com/package/apiscope)
 [![license](https://img.shields.io/npm/l/apiscope.svg)](LICENSE)
 
-## What you get
+![Insights: a ranked list of problems found in your traffic, with a fix for each](docs/screenshots/insights.png)
 
-- **Route explorer** — every route your app serves, discovered automatically.
-- **Live request inspector** — a full-width latency waterfall that updates as traffic flows; click any request to see its headers, payloads, and timing.
-- **Insights** — plain-language, paste-ready fixes: missing gzip/brotli, slow endpoints, N+1 database queries, and more.
-- **Load testing** — out-of-process HTTP load with correct tail latencies (no coordinated omission).
-- **CI budgets** — fail the build when p95 regresses, from a config file you commit.
+## Why use it
 
-## How it works
+When an endpoint is slow, you usually have to guess: is it the database, an outbound call, the payload size, or the code itself? apiscope answers that question while you develop.
 
-apiscope runs as a **local dashboard**. A small **adapter** you add to your app streams request data to it. Two pieces:
+- **See each request in detail.** Headers, body, status, timing, and every database query and outbound `fetch` it made, drawn as a waterfall.
+- **Get told what to fix.** apiscope reads your traffic and lists concrete problems: N+1 queries, uncompressed responses, missing cache headers, slow routes, error hotspots. Each comes with a code snippet for your framework.
+- **Measure under load, correctly.** The load generator runs outside your app process and measures latency from the moment a request *should* have been sent, so slow responses can't hide behind each other.
+- **Stop regressions in CI.** Write latency and error budgets in a config file. `apiscope ci` fails the build when a change breaks them.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    appnode["Your app<br/>+ apiscope adapter"]
+    subgraph local["npx apiscope dev, on 127.0.0.1:4620"]
+        collector["Collector"] --> db[("SQLite file<br/>in .apiscope/")]
+        db --> dashboard["Dashboard"]
+        load["Load generator"]
+    end
+    browser["Your browser"]
+    appnode -- "request data" --> collector
+    load -. "real HTTP requests" .-> appnode
+    dashboard --> browser
 ```
-   your app                          apiscope
-┌──────────────┐   spans over    ┌──────────────────┐
-│  Next.js /   │ ──────────────▶ │  collector +     │
-│  Express /   │   localhost     │  dashboard       │
-│  Fastify …   │                 │  127.0.0.1:4620  │
-│  + adapter   │                 └──────────────────┘
-└──────────────┘
-```
 
-The dashboard on its own shows nothing — the adapter is what feeds it. Both run only on `127.0.0.1`.
+There are two parts:
+
+1. **The adapter** is a small package you add to your app. It records each request (and the database queries and outbound calls inside it) and streams that data to the collector. If the collector is not running, the adapter does nothing and your app is not affected.
+2. **The collector** (`npx apiscope dev`) stores the data in a local SQLite file and serves the dashboard. It also runs load tests and CI checks.
+
+Both bind to `127.0.0.1`. Nothing leaves your machine.
 
 ## Get started
 
@@ -37,17 +49,17 @@ The dashboard on its own shows nothing — the adapter is what feeds it. Both ru
 npx apiscope dev
 ```
 
-Starts the collector and dashboard on **http://127.0.0.1:4620** and opens it in your browser. Run it from your project root — it detects your framework and prints the exact adapter to add next. Leave it running (`Ctrl+C` to stop).
+This starts the collector and opens the dashboard at **http://127.0.0.1:4620**. Run it from your project folder: it detects your framework and package manager and prints the exact install command and code to add. Leave it running.
 
 ### 2. Add the adapter to your app
 
-The adapter is a dev dependency plus a few lines of setup. Pick your framework:
+Install the adapter for your framework as a regular dependency (not `-D`, because your app imports it). It switches itself off when `NODE_ENV=production`, so it is safe to leave in.
 
 <details open>
 <summary><b>Next.js</b> (App or Pages Router)</summary>
 
 ```bash
-npm i -D @apiscope/next
+npm install @apiscope/next
 ```
 
 ```ts
@@ -64,21 +76,25 @@ export const onRequestError = apiscope.onRequestError
 <summary><b>Express</b></summary>
 
 ```bash
-npm i -D @apiscope/express
+npm install @apiscope/express
 ```
 
 ```ts
-import { apiscopeExpress } from '@apiscope/express'
+import { apiscopeErrorHandler, apiscopeExpress } from '@apiscope/express'
 
 app.use(apiscopeExpress({ appName: 'api' }))
+// ... your routes ...
+app.use(apiscopeErrorHandler())
 ```
+
+`apiscopeErrorHandler()` goes after your routes so thrown errors are recorded with their stack trace. It passes the error on to your own error handler.
 </details>
 
 <details>
 <summary><b>Fastify</b></summary>
 
 ```bash
-npm i -D @apiscope/fastify
+npm install @apiscope/fastify
 ```
 
 ```ts
@@ -92,7 +108,7 @@ await app.register(apiscopeFastify, { appName: 'api' })
 <summary><b>NestJS</b></summary>
 
 ```bash
-npm i -D @apiscope/nestjs
+npm install @apiscope/nestjs
 ```
 
 ```ts
@@ -104,10 +120,10 @@ export class AppModule {}
 </details>
 
 <details>
-<summary><b>Hono</b> (Node, Bun, Deno, Edge)</summary>
+<summary><b>Hono</b> (Node, Bun, Deno, Cloudflare Workers, Edge)</summary>
 
 ```bash
-npm i -D @apiscope/hono
+npm install @apiscope/hono
 ```
 
 ```ts
@@ -117,13 +133,63 @@ apiscopeHono(app, { appName: 'edge-api' })
 ```
 </details>
 
-### 3. Run your app and make some requests
+### 3. Use your app
 
-Start your app as usual and hit a few routes. They appear in the dashboard live — routes, latency waterfalls, payloads, and Insights.
+Start your app as usual and send it a few requests. They show up in the dashboard immediately.
+
+## What a request looks like
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant App as Your app + adapter
+    participant Collector
+    participant Dashboard
+
+    Client->>App: GET /api/users/8/orders
+    App->>App: 12 SQL queries, 1 fetch
+    App-->>Client: 200 OK (15 ms)
+    App->>App: redact secrets, cap bodies at 64 KB
+    App--)Collector: request + 13 child spans (batched)
+    Collector->>Collector: store in SQLite
+    Collector--)Dashboard: live update
+```
+
+The adapter sends data in the background after the response has gone out, so the client never waits for apiscope.
+
+## The dashboard
+
+### Inspector: one request, everything inside it
+
+Click a request to see its queries and outbound calls on a timeline. Repeated queries are flagged as N+1. Use **replay** to send the same request again, or copy it as cURL or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
+
+![Inspector showing an N+1 query: 12 identical SELECT statements inside one request](docs/screenshots/inspector-n-plus-one.png)
+
+Filter by method, route, status (`5xx`, `404`), path text, minimum duration, or errors only. Filters search everything stored, not only what is on screen. **Pause** freezes the list while you read, **export HAR** downloads the filtered requests, **clear** deletes them.
+
+### Errors with their stack trace
+
+Failed requests show the error name, message and stack. Each frame in your own code links straight to the file and line in VS Code, Cursor or WebStorm.
+
+![A 500 response with its TypeError and stack trace, frames linking to the editor](docs/screenshots/inspector-error.png)
+
+### Routes
+
+Every route your app defines, found from the framework itself, with request count, errors, p50/p95/p99 latency, a trend line, and N+1 counts.
+
+![Routes table with latency percentiles per route](docs/screenshots/routes.png)
+
+### Load test results
+
+Each load run shows latency percentiles, the status codes that came back, results per target, and whether each budget passed.
+
+![Result of a load run: percentiles, budgets with pass or fail, per-target table](docs/screenshots/load-run.png)
+
+The other views: **Overview** (traffic and connected apps), **Flamegraph** (CPU profile of your app on demand), **Dependencies** (which routes call which databases and services), **Load** (start a run and copy the matching config), **Config** (the resolved settings).
 
 ## Load testing and CI
 
-apiscope also runs HTTP load tests and enforces latency budgets, both driven by one typed config file you commit. Load always runs out-of-process over real HTTP, so your app's event loop never skews the percentiles.
+Write your load scenarios and budgets in `apiscope.config.ts` and commit it. The same file drives the dashboard's load view and `apiscope ci`.
 
 ```ts
 // apiscope.config.ts
@@ -131,69 +197,145 @@ import { defineConfig } from 'apiscope'
 
 export default defineConfig({
   ci: {
-    readiness: { url: 'http://127.0.0.1:3000/health' },
+    webServer: { command: 'npm run start' },
+    readiness: { url: 'http://localhost:3000/health' },
     baselinePath: '.apiscope/baseline.json',
     tolerances: { p95Pct: 10 },
     scenarios: [
       {
         scenario: {
           name: 'checkout',
-          baseUrl: 'http://127.0.0.1:3000',
-          targets: [{ method: 'POST', path: '/api/checkout', body: '{"items":[1]}' }],
+          baseUrl: 'http://localhost:3000',
+          targets: [
+            { label: 'list', method: 'GET', path: '/api/products', weight: 3 },
+            {
+              label: 'checkout',
+              method: 'POST',
+              path: '/api/checkout',
+              headers: { 'content-type': 'application/json' },
+              body: '{"items":[1]}',
+              expectStatus: [201]
+            }
+          ],
           model: { kind: 'open', phases: [{ durationMs: 30000, rps: 100 }] },
           warmupMs: 2000
         },
-        assertions: { p95MaxMs: 120, errorRateMax: 0.01 }
+        assertions: {
+          p95MaxMs: 120,
+          errorRateMax: 0.01,
+          targets: { checkout: { p99MaxMs: 300 } }
+        }
       }
     ]
   }
 })
 ```
 
-```bash
-apiscope ci                                   # run scenarios, check budgets and drift
-apiscope ci --update-baseline                 # save a new baseline
-apiscope ci --json report.json --junit report.xml
+A response counts as an error when it is a connection failure or its status is not expected. Without `expectStatus`, any `2xx` or `3xx` is expected, so a `401` or `500` fails the budget instead of looking fast.
+
+```mermaid
+flowchart TD
+    start["apiscope ci"] --> collector["Start the collector"]
+    collector --> server["Start your app (ci.webServer)<br/>with the adapter pointed at the collector"]
+    server --> ready["Wait until the readiness URL answers"]
+    ready --> run["Run each scenario"]
+    run --> check{"Budgets, baseline<br/>and route changes OK?"}
+    check -- yes --> pass["exit 0"]
+    check -- no --> fail["exit 1"]
+    run -. "app crashed, bad config" .-> error["exit 2"]
 ```
 
-Exit codes: `0` pass, `1` a budget/diff/drift failure, `2` a runtime error.
+```bash
+apiscope ci                               # run scenarios and check budgets
+apiscope ci --scenario checkout           # run one scenario
+apiscope ci --update-baseline             # save the current numbers as the new baseline
+apiscope ci --json report.json --junit report.xml --markdown summary.md
+```
 
-## What makes it different
+On GitHub Actions the Markdown summary is also added to the job summary automatically.
 
-- **Local-first.** Runs entirely on `127.0.0.1`, no account, zero telemetry — your payloads, headers, and routes never leave your machine.
-- **Honest latency numbers.** Open-model load is measured from the *intended* send time and generated out-of-process, so you never get coordinated omission or event-loop skew.
-- **Config is the source of truth.** One typed, diffable `apiscope.config.ts` drives both dev and CI — no dashboard state to reproduce, what you commit is what runs.
-- **Safe by default.** `authorization`/`cookie` headers are redacted and bodies are capped before anything is stored.
-- **Actionable, not just charts.** The advisor turns captured traffic into paste-ready fixes.
+Don't want to write scenarios by hand? Generate one from traffic you already captured, or from a HAR file recorded in your browser:
 
-## Self-hosting
+```bash
+apiscope generate-scenario --base-url http://localhost:3000
+apiscope generate-scenario --from-har recording.har --base-url http://localhost:3000
+```
 
-The same codebase runs as a self-hostable **production** backend — ClickHouse storage, authenticated ingest and dashboard, tail sampling, and Valkey live fan-out. Dev mode is that backend with every seam at its zero-config default, so nothing about your local setup has to change to scale it up.
+## Use it from a coding agent (MCP)
+
+`apiscope mcp` starts an MCP server. Agents such as Claude Code or Cursor can then search captured requests, read insights and route stats, look at dependencies, replay a request and run bounded load tests.
+
+```bash
+apiscope mcp            # stdio
+apiscope mcp --http     # streamable HTTP
+```
+
+## Safe by default
+
+- Binds to `127.0.0.1`. Requests from other websites are refused (Host and Origin checks), so a page you visit can't read your data or start a load test.
+- `authorization`, `cookie`, `set-cookie`, API-key headers and secret query parameters (`token`, `api_key`, `password` and others) are redacted before anything is stored. Bodies are capped at 64 KB.
+- Load tests only target localhost unless you list other hosts in `collector.load.allowRemoteHosts`.
+- Adapters turn themselves off when `NODE_ENV=production`. Set `enabled: true` or `APISCOPE_ENABLED=true` to keep them on.
+
+Details are in the [security audit](docs/analysis/security-audit.md).
+
+## Self-hosting for production
+
+The same collector can run as a shared backend for staging or production: ClickHouse storage, token-authenticated ingest, password, OIDC or proxy login for the dashboard, tail sampling that always keeps errors and slow requests, and Valkey for running several replicas.
+
+```mermaid
+flowchart LR
+    apps["Your services<br/>+ adapters"] -- "token auth" --> lb["Load balancer"]
+    otel["OpenTelemetry SDKs"] -- "OTLP" --> lb
+    lb --> c1["Collector"]
+    lb --> c2["Collector"]
+    c1 --> ch[("ClickHouse")]
+    c2 --> ch
+    c1 <--> valkey[("Valkey<br/>live updates")]
+    c2 <--> valkey
+    users["Your team"] -- "OIDC / password" --> lb
+```
+
+Docker Compose and a Helm chart are in [`deploy/`](deploy/). Measured performance with 100 million stored requests is in [docs/analysis/performance.md](docs/analysis/performance.md).
+
+## Configuration reference
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `collector.port` | `4620` | Port of the collector and dashboard |
+| `collector.allowedHosts` | none | Extra host names allowed to reach the collector, for example behind a dev proxy |
+| `collector.maxBodyBytes` | 8 MB | Largest request body the collector accepts |
+| `collector.load.allowRemoteHosts` | none | Hosts other than localhost that load tests may target |
+| `ci.webServer` | none | Command that starts your app during `apiscope ci` |
+| `ci.failOnInsights` | off | Fail CI on `critical` or `warning` insights |
+| Adapter `enabled` | on, off in production | Turn an adapter on or off explicitly |
+| `APISCOPE_COLLECTOR_URL` | `ws://127.0.0.1:4620` | Where adapters send data |
+| `APISCOPE_ENABLED` / `APISCOPE_DISABLED` | unset | Turn adapters on or off without code changes |
 
 ## Packages
 
-You only install the CLI and one adapter. The rest are internal building blocks, listed for reference.
+You install the CLI and one adapter. The other packages are building blocks.
 
 | Package | What it is |
 | --- | --- |
-| `apiscope` | The CLI (`npx apiscope`): dev collector + dashboard, load testing, CI budgets, scenario generation |
+| `apiscope` | The CLI: dev collector and dashboard, load tests, CI, scenario generation, MCP server |
 | `@apiscope/next` | Next.js adapter |
 | `@apiscope/express` | Express adapter |
 | `@apiscope/fastify` | Fastify adapter |
 | `@apiscope/nestjs` | NestJS adapter |
-| `@apiscope/hono` | Hono adapter (Node, Bun, Deno, Edge) |
-| `@apiscope/core` | Span model and versioned wire protocol |
-| `@apiscope/collector` | Local collector daemon: SQLite store, live streaming, load orchestration, CI runner |
-| `@apiscope/load` | Coordinated-omission-safe load engine |
-| `@apiscope/advisor` | Pure-function rules that turn captured traffic into paste-ready fixes |
-| `@apiscope/adapter-node` | Shared Node.js adapter runtime (span context, undici capture) |
-| `@apiscope/store-clickhouse` | ClickHouse span store for self-hosted production mode |
-| `@apiscope/dashboard` | The dashboard UI, including the mobile-first Insights hub |
-| `@apiscope/mcp` | MCP server exposing the collector API as tools for coding agents |
+| `@apiscope/hono` | Hono adapter (Node, Bun, Deno, Workers, Edge) |
+| `@apiscope/core` | Request data model and wire protocol |
+| `@apiscope/collector` | Collector: storage, live updates, load runs, CI runner |
+| `@apiscope/load` | Load generator |
+| `@apiscope/advisor` | Rules that turn traffic into insights |
+| `@apiscope/adapter-node` | Shared Node.js adapter runtime (database and `fetch` capture) |
+| `@apiscope/store-clickhouse` | ClickHouse storage for self-hosting |
+| `@apiscope/dashboard` | Dashboard UI |
+| `@apiscope/mcp` | MCP server |
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
