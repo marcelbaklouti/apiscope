@@ -1,5 +1,11 @@
 # @apiscope/mcp
 
+## 0.2.1
+
+### Patch Changes
+
+- a34e134: Every package now ships its own README on npm: what the package is, whether you need it, how to set it up, its options and compatibility.
+
 ## 0.2.0
 
 ### Minor Changes
