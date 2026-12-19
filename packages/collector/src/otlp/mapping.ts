@@ -1,4 +1,4 @@
-import { normalizeSpanId, normalizeTraceId, type ChildSpan, type RequestSpan } from '@apiscope/core'
+import { normalizeSpanId, normalizeTraceId, type ChildSpan, type RequestSpan, type Runtime } from '@apiscope/core'
 
 export interface OtlpAnyValue {
   stringValue?: string
@@ -40,6 +40,193 @@ export interface OtlpExportTraceServiceRequest {
 
 const scopeName = 'apiscope'
 
+export class OtlpValidationError extends Error {
+  constructor(path: string, problem: string) {
+    super(`${path} ${problem}`)
+    this.name = 'OtlpValidationError'
+  }
+}
+
+type UnknownRecord = Record<string, unknown>
+
+const unsignedDecimalPattern = /^\d{1,20}$/
+const signedDecimalPattern = /^-?\d{1,20}$/
+const highestSpanKind = 5
+const highestStatusCode = 2
+const traceIdByteLength = 16
+const spanIdByteLength = 8
+const knownRuntimes: ReadonlySet<string> = new Set<Runtime>(['node', 'bun', 'deno', 'edge'])
+
+function isAbsent(value: unknown): value is undefined | null {
+  return value === undefined || value === null
+}
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Uint8Array)
+}
+
+function requireRecord(value: unknown, path: string): UnknownRecord {
+  if (!isRecord(value)) throw new OtlpValidationError(path, 'must be an object')
+  return value
+}
+
+function optionalRecord(value: unknown, path: string): UnknownRecord {
+  return isAbsent(value) ? {} : requireRecord(value, path)
+}
+
+function optionalArray(value: unknown, path: string): unknown[] {
+  if (isAbsent(value)) return []
+  if (!Array.isArray(value)) throw new OtlpValidationError(path, 'must be an array')
+  return value
+}
+
+function optionalString(value: unknown, path: string): string | undefined {
+  if (isAbsent(value)) return undefined
+  if (typeof value !== 'string') throw new OtlpValidationError(path, 'must be a string')
+  return value
+}
+
+function optionalInteger(value: unknown, path: string, highest: number): number {
+  if (isAbsent(value)) return 0
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > highest) {
+    throw new OtlpValidationError(path, `must be an integer between 0 and ${highest}`)
+  }
+  return value
+}
+
+function identifierHex(value: unknown, path: string, byteLength: number): string | undefined {
+  if (isAbsent(value)) return undefined
+  if (value instanceof Uint8Array) {
+    if (value.length === 0) return undefined
+    if (value.length !== byteLength) throw new OtlpValidationError(path, `must be ${byteLength} bytes`)
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('hex')
+  }
+  if (typeof value !== 'string') throw new OtlpValidationError(path, `must be ${byteLength * 2} hex characters`)
+  if (value === '') return undefined
+  if (value.length !== byteLength * 2 || !/^[0-9a-fA-F]+$/.test(value)) {
+    throw new OtlpValidationError(path, `must be ${byteLength * 2} hex characters`)
+  }
+  return value.toLowerCase()
+}
+
+function requiredIdentifierHex(value: unknown, path: string, byteLength: number): string {
+  const hex = identifierHex(value, path, byteLength)
+  if (hex === undefined) throw new OtlpValidationError(path, `must be ${byteLength * 2} hex characters`)
+  return hex
+}
+
+function unixNanoString(value: unknown, path: string): string {
+  if (isAbsent(value)) return '0'
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value)
+  if (typeof value === 'string' && unsignedDecimalPattern.test(value)) return value
+  throw new OtlpValidationError(path, 'must be a non-negative integer number of nanoseconds')
+}
+
+function anyValueFrom(value: unknown, path: string): OtlpAnyValue {
+  const record = optionalRecord(value, path)
+  const anyValue: OtlpAnyValue = {}
+  const stringValue = optionalString(record['stringValue'], `${path}.stringValue`)
+  if (stringValue !== undefined) anyValue.stringValue = stringValue
+  const intValue = record['intValue']
+  if (!isAbsent(intValue)) {
+    if (typeof intValue === 'number' && Number.isSafeInteger(intValue)) anyValue.intValue = String(intValue)
+    else if (typeof intValue === 'string' && signedDecimalPattern.test(intValue)) anyValue.intValue = intValue
+    else throw new OtlpValidationError(`${path}.intValue`, 'must be an integer')
+  }
+  const boolValue = record['boolValue']
+  if (!isAbsent(boolValue)) {
+    if (typeof boolValue !== 'boolean') throw new OtlpValidationError(`${path}.boolValue`, 'must be a boolean')
+    anyValue.boolValue = boolValue
+  }
+  const doubleValue = record['doubleValue']
+  if (!isAbsent(doubleValue)) {
+    if (typeof doubleValue !== 'number' || !Number.isFinite(doubleValue)) throw new OtlpValidationError(`${path}.doubleValue`, 'must be a finite number')
+    anyValue.doubleValue = doubleValue
+  }
+  return anyValue
+}
+
+function attributesFrom(value: unknown, path: string): OtlpKeyValue[] {
+  return optionalArray(value, path).map((entry, index) => {
+    const entryPath = `${path}[${index}]`
+    const record = requireRecord(entry, entryPath)
+    const key = record['key']
+    if (typeof key !== 'string') throw new OtlpValidationError(`${entryPath}.key`, 'must be a string')
+    return { key, value: anyValueFrom(record['value'], `${entryPath}.value`) }
+  })
+}
+
+function statusFrom(value: unknown, path: string): OtlpSpan['status'] {
+  if (isAbsent(value)) return undefined
+  const record = requireRecord(value, path)
+  const code = optionalInteger(record['code'], `${path}.code`, highestStatusCode)
+  const message = optionalString(record['message'], `${path}.message`)
+  return message === undefined ? { code } : { code, message }
+}
+
+function spanFrom(value: unknown, path: string): OtlpSpan {
+  const record = requireRecord(value, path)
+  const parentSpanId = identifierHex(record['parentSpanId'], `${path}.parentSpanId`, spanIdByteLength)
+  const status = statusFrom(record['status'], `${path}.status`)
+  return {
+    traceId: requiredIdentifierHex(record['traceId'], `${path}.traceId`, traceIdByteLength),
+    spanId: requiredIdentifierHex(record['spanId'], `${path}.spanId`, spanIdByteLength),
+    ...(parentSpanId === undefined ? {} : { parentSpanId }),
+    name: optionalString(record['name'], `${path}.name`) ?? '',
+    kind: optionalInteger(record['kind'], `${path}.kind`, highestSpanKind),
+    startTimeUnixNano: unixNanoString(record['startTimeUnixNano'], `${path}.startTimeUnixNano`),
+    endTimeUnixNano: unixNanoString(record['endTimeUnixNano'], `${path}.endTimeUnixNano`),
+    attributes: attributesFrom(record['attributes'], `${path}.attributes`),
+    ...(status === undefined ? {} : { status })
+  }
+}
+
+function scopeSpansFrom(value: unknown, path: string): OtlpScopeSpans {
+  const record = requireRecord(value, path)
+  const scopeRecord = optionalRecord(record['scope'], `${path}.scope`)
+  const version = optionalString(scopeRecord['version'], `${path}.scope.version`)
+  const scope = { name: optionalString(scopeRecord['name'], `${path}.scope.name`) ?? '', ...(version === undefined ? {} : { version }) }
+  return { scope, spans: optionalArray(record['spans'], `${path}.spans`).map((span, index) => spanFrom(span, `${path}.spans[${index}]`)) }
+}
+
+function resourceSpansFrom(value: unknown, path: string): OtlpResourceSpans {
+  const record = requireRecord(value, path)
+  const resource = optionalRecord(record['resource'], `${path}.resource`)
+  return {
+    resource: { attributes: attributesFrom(resource['attributes'], `${path}.resource.attributes`) },
+    scopeSpans: optionalArray(record['scopeSpans'], `${path}.scopeSpans`).map((scopeSpans, index) =>
+      scopeSpansFrom(scopeSpans, `${path}.scopeSpans[${index}]`)
+    )
+  }
+}
+
+export function validateOtlpExportRequest(input: unknown): OtlpExportTraceServiceRequest {
+  const record = requireRecord(input, 'export request')
+  const resourceSpans = record['resourceSpans']
+  if (!Array.isArray(resourceSpans)) throw new OtlpValidationError('resourceSpans', 'must be an array')
+  return { resourceSpans: resourceSpans.map((entry, index) => resourceSpansFrom(entry, `resourceSpans[${index}]`)) }
+}
+
+function resourceServiceName(resourceSpans: OtlpResourceSpans, fallback: string): string {
+  const attribute = resourceSpans.resource.attributes.find((entry) => entry.key === 'service.name')
+  const serviceName = attribute?.value.stringValue
+  return serviceName === undefined || serviceName === '' ? fallback : serviceName
+}
+
+export function groupExportRequestByAppName(request: OtlpExportTraceServiceRequest, fallback: string): Map<string, OtlpExportTraceServiceRequest> {
+  const groups = new Map<string, OtlpExportTraceServiceRequest>()
+  for (const resourceSpans of request.resourceSpans) {
+    const appName = resourceServiceName(resourceSpans, fallback)
+    const existing = groups.get(appName)
+    if (existing === undefined) {
+      groups.set(appName, { resourceSpans: [resourceSpans] })
+    } else {
+      existing.resourceSpans.push(resourceSpans)
+    }
+  }
+  return groups
+}
+
 function millisToNano(millis: number): string {
   return String(BigInt(Math.round(millis * 1_000_000)))
 }
@@ -71,6 +258,10 @@ function findInt(attributes: OtlpKeyValue[], ...keys: string[]): number | undefi
     if (found?.value.doubleValue !== undefined) return Math.round(found.value.doubleValue)
   }
   return undefined
+}
+
+function runtimeFrom(value: string | undefined): Runtime {
+  return value !== undefined && knownRuntimes.has(value) ? (value as Runtime) : 'node'
 }
 
 function requestSpanToOtlp(span: RequestSpan): OtlpSpan {
@@ -168,8 +359,8 @@ export function exportRequestToSpans(request: OtlpExportTraceServiceRequest): {
   for (const resourceSpan of request.resourceSpans) {
     for (const scopeSpan of resourceSpan.scopeSpans) {
       for (const otlpSpan of scopeSpan.spans) {
-        const durationMillis = nanoToMillis(otlpSpan.endTimeUnixNano) - nanoToMillis(otlpSpan.startTimeUnixNano)
         const startMillis = nanoToMillis(otlpSpan.startTimeUnixNano)
+        const durationMillis = Math.max(0, nanoToMillis(otlpSpan.endTimeUnixNano) - startMillis)
         if (otlpSpan.kind === 2 || otlpSpan.kind === 5) {
           const method = findString(otlpSpan.attributes, 'http.request.method', 'http.method') ?? 'GET'
           const routePattern = findString(otlpSpan.attributes, 'http.route') ?? null
@@ -184,7 +375,7 @@ export function exportRequestToSpans(request: OtlpExportTraceServiceRequest): {
             statusCode,
             timing: { start: startMillis, ttfb: null, duration: durationMillis },
             framework: findString(otlpSpan.attributes, 'apiscope.framework') ?? 'otlp',
-            runtime: (findString(otlpSpan.attributes, 'apiscope.runtime') as RequestSpan['runtime']) ?? 'node'
+            runtime: runtimeFrom(findString(otlpSpan.attributes, 'apiscope.runtime'))
           }
           if (otlpSpan.parentSpanId !== undefined) requestSpan.parentSpanId = otlpSpan.parentSpanId
           const loadRunId = findString(otlpSpan.attributes, 'apiscope.load_run_id')

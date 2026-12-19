@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, sep } from 'node:path'
-import type { DynamicHandler } from './server'
+import { decodePathSegment, type DynamicHandler } from './server'
 
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -22,7 +22,7 @@ export function createStaticHandler(dashboardDir: string): DynamicHandler {
     if (reservedPrefixes.some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) {
       return false
     }
-    const decoded = decodeURIComponent(url.pathname)
+    const decoded = decodePathSegment(url.pathname)
     const resolved = normalize(join(dashboardDir, decoded))
     const withinRoot = resolved === dashboardDir || resolved.startsWith(`${dashboardDir}${sep}`)
     const servable = withinRoot && existsSync(resolved) && statSync(resolved).isFile()

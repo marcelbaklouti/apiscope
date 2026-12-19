@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
+import { constantTimeEqual } from './constant-time'
 
 export interface IngestIdentity {
   appName: string
@@ -22,15 +22,9 @@ function headerValue(request: IncomingMessage, name: string): string | null {
 
 function presentedToken(request: IncomingMessage): string | null {
   const authorization = headerValue(request, 'authorization')
-  if (authorization !== null && authorization.startsWith('Bearer ')) return authorization.slice(7)
-  return headerValue(request, 'x-apiscope-token')
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const bufferA = Buffer.from(a)
-  const bufferB = Buffer.from(b)
-  if (bufferA.length !== bufferB.length) return false
-  return timingSafeEqual(bufferA, bufferB)
+  const token = authorization !== null && authorization.startsWith('Bearer ') ? authorization.slice(7) : headerValue(request, 'x-apiscope-token')
+  if (token === null || token === '') return null
+  return token
 }
 
 export function createNoneIngestAuthenticator(): IngestAuthenticator {
@@ -42,14 +36,18 @@ export function createNoneIngestAuthenticator(): IngestAuthenticator {
 }
 
 export function createTokenIngestAuthenticator(tokens: TokenEntry[]): IngestAuthenticator {
+  for (const entry of tokens) {
+    if (entry.token === '') throw new Error(`apiscope: the ingest token for app ${JSON.stringify(entry.appName)} is empty`)
+  }
   return {
     authenticate(request) {
       const token = presentedToken(request)
       if (token === null) return null
+      let matchedEntry: TokenEntry | null = null
       for (const entry of tokens) {
-        if (constantTimeEqual(entry.token, token)) return { appName: entry.appName }
+        if (constantTimeEqual(entry.token, token) && matchedEntry === null) matchedEntry = entry
       }
-      return null
+      return matchedEntry === null ? null : { appName: matchedEntry.appName }
     }
   }
 }

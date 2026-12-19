@@ -43,7 +43,8 @@
   "scripts": {
     "build": "tsdown",
     "test": "vitest run --no-file-parallelism",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench": "node bench/collector-bench.mjs"
   },
   "dependencies": {
     "@apiscope/advisor": "workspace:*",

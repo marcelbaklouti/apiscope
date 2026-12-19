@@ -75,6 +75,37 @@ export function runStoreConformance(
       await store.close()
     })
 
+    it('loads child spans for many parents in one call, ordered by start time', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('demo', {
+        spans: [span({ id: 'batch-a' }), span({ id: 'batch-b' }), span({ id: 'batch-c' })],
+        childSpans: [
+          { id: 'a-late', parentSpanId: 'batch-a', traceId: 'trace', kind: 'fetch', url: 'http://x/2', method: 'GET', statusCode: 200, timing: { start: 1005, ttfb: 1, duration: 3 } },
+          { id: 'a-early', parentSpanId: 'batch-a', traceId: 'trace', kind: 'fetch', url: 'http://x/1', method: 'GET', statusCode: 200, timing: { start: 1001, ttfb: 1, duration: 3 } },
+          {
+            id: 'b-db',
+            parentSpanId: 'batch-b',
+            traceId: 'trace',
+            kind: 'db',
+            system: 'postgresql',
+            statement: 'SELECT 1',
+            operation: 'SELECT',
+            target: null,
+            rowCount: null,
+            timing: { start: 1002, ttfb: null, duration: 2 }
+          }
+        ]
+      })
+      const childrenByParent = await store.childSpansByParentIds(['batch-a', 'batch-b', 'batch-c', 'missing'])
+      expect(childrenByParent.get('batch-a')?.map((child) => child.id)).toEqual(['a-early', 'a-late'])
+      expect(childrenByParent.get('batch-b')?.map((child) => child.kind)).toEqual(['db'])
+      expect(childrenByParent.get('batch-c') ?? []).toEqual([])
+      expect(childrenByParent.get('missing') ?? []).toEqual([])
+      expect((await store.childSpansByParentIds([])).size).toEqual(0)
+      await store.close()
+    })
+
     it('persists spans carrying a parent span id and load-run id', async () => {
       const store = await createStore()
       await store.init()
@@ -101,6 +132,61 @@ export function runStoreConformance(
       await store.close()
     })
 
+    it('searches spans by method, route, status, duration, app, path and time', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('shop', {
+        spans: [
+          span({ id: 's1', method: 'GET', routePattern: '/users/:id', actualPath: '/users/1', statusCode: 200, timing: { start: 100, ttfb: null, duration: 5 } }),
+          span({ id: 's2', method: 'POST', routePattern: '/orders', actualPath: '/orders', statusCode: 503, timing: { start: 200, ttfb: null, duration: 250 } }),
+          span({ id: 's3', method: 'GET', routePattern: '/users/:id', actualPath: '/users/2', statusCode: 404, timing: { start: 300, ttfb: null, duration: 40 } })
+        ],
+        childSpans: []
+      })
+      await store.insertBatch('billing', {
+        spans: [span({ id: 's4', method: 'GET', routePattern: '/invoices', actualPath: '/invoices', statusCode: 200, error: { message: 'x' }, timing: { start: 400, ttfb: null, duration: 1 } })],
+        childSpans: []
+      })
+      const ids = async (filter: Parameters<SpanStore['searchSpans']>[0]) => (await store.searchSpans(filter, 50)).map((entry) => entry.id)
+      expect(await ids({})).toEqual(['s4', 's3', 's2', 's1'])
+      expect(await ids({ method: 'GET' })).toEqual(['s4', 's3', 's1'])
+      expect(await ids({ routePattern: '/users/:id' })).toEqual(['s3', 's1'])
+      expect(await ids({ statusClass: '4xx' })).toEqual(['s3'])
+      expect(await ids({ statusCode: 503 })).toEqual(['s2'])
+      expect(await ids({ minDurationMs: 30 })).toEqual(['s3', 's2'])
+      expect(await ids({ appName: 'billing' })).toEqual(['s4'])
+      expect(await ids({ pathContains: 'users/2' })).toEqual(['s3'])
+      expect(await ids({ errorsOnly: true })).toEqual(['s4', 's2'])
+      expect(await ids({ before: 300 })).toEqual(['s2', 's1'])
+      expect(await ids({ method: 'GET', statusClass: '2xx', appName: 'shop' })).toEqual(['s1'])
+      expect(await ids({ pathContains: '%' })).toEqual([])
+      expect(await ids({ pathContains: '_' })).toEqual([])
+      expect(await ids({ pathContains: 'users_1' })).toEqual([])
+      await store.insertBatch('shop', {
+        spans: [span({ id: 's5', actualPath: '/reports/100%25_done\\x', timing: { start: 500, ttfb: null, duration: 1 } })],
+        childSpans: []
+      })
+      expect(await ids({ pathContains: '100%25_done\\x' })).toEqual(['s5'])
+      await store.close()
+    })
+
+    it('clears captured spans but keeps routes and load runs', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('demo', {
+        spans: [span({ id: 'gone' })],
+        childSpans: [{ id: 'gone-child', parentSpanId: 'gone', traceId: 'trace', kind: 'fetch', url: 'http://x', method: 'GET', statusCode: 200, timing: { start: 1, ttfb: 1, duration: 1 } }]
+      })
+      await store.replaceRoutes('demo', [{ method: 'GET', pattern: '/kept' }])
+      await store.insertLoadRun({ id: 'kept-run', name: 'n', startedAt: 1, scenarioJson: '{}', resultJson: '{}' })
+      await store.clearSpans()
+      expect(await store.recentSpans(10)).toHaveLength(0)
+      expect(await store.spanById('gone')).toBeNull()
+      expect(await store.listRoutes()).toHaveLength(1)
+      expect(await store.loadRunById('kept-run')).not.toBeNull()
+      await store.close()
+    })
+
     it('returns recent spans newest first', async () => {
       const store = await createStore()
       await store.init()
@@ -108,6 +194,20 @@ export function runStoreConformance(
       await store.insertBatch('demo', { spans: [span({ id: 'b', timing: { start: 2, ttfb: null, duration: 1 } })], childSpans: [] })
       const recent = await store.recentSpans(2)
       expect(recent[0]?.id).toEqual('b')
+      await store.close()
+    })
+
+    it('returns the newest spans first even when they are days apart', async () => {
+      const store = await createStore()
+      await store.init()
+      const dayMs = 24 * 60 * 60 * 1000
+      const oldest = span({ id: 'gap-oldest', timing: { start: 1_700_000_000_000, ttfb: null, duration: 5 } })
+      const middle = span({ id: 'gap-middle', timing: { start: 1_700_000_000_000 + 3 * dayMs, ttfb: null, duration: 5 } })
+      const newest = span({ id: 'gap-newest', timing: { start: 1_700_000_000_000 + 20 * dayMs, ttfb: null, duration: 5 } })
+      await store.insertBatch('demo', { spans: [middle, newest, oldest], childSpans: [] })
+      expect((await store.recentSpans(2)).map((entry) => entry.id)).toEqual(['gap-newest', 'gap-middle'])
+      expect((await store.recentSpans(10)).map((entry) => entry.id)).toEqual(['gap-newest', 'gap-middle', 'gap-oldest'])
+      expect((await store.searchSpans({ before: newest.timing.start }, 1)).map((entry) => entry.id)).toEqual(['gap-middle'])
       await store.close()
     })
 

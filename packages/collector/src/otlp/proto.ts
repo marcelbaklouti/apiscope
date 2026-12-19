@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import protobuf, { type Root, type Type } from 'protobufjs'
-import type { OtlpExportTraceServiceRequest, OtlpKeyValue, OtlpResourceSpans, OtlpScopeSpans, OtlpSpan } from './mapping'
+import { validateOtlpExportRequest, type OtlpExportTraceServiceRequest, type OtlpKeyValue, type OtlpResourceSpans, type OtlpScopeSpans, type OtlpSpan } from './mapping'
 
 function findProtoRootDirectory(startDirectory: string): string {
   let candidate = startDirectory
@@ -41,15 +41,7 @@ function hexToBytes(hex: string): Buffer {
   return Buffer.from(hex, 'hex')
 }
 
-function bytesToHex(value: Uint8Array): string {
-  return Buffer.from(value).toString('hex')
-}
-
 function attributeToWire(attribute: OtlpKeyValue): Record<string, unknown> {
-  return { key: attribute.key, value: attribute.value }
-}
-
-function attributeFromWire(attribute: { key: string; value: OtlpKeyValue['value'] }): OtlpKeyValue {
   return { key: attribute.key, value: attribute.value }
 }
 
@@ -63,31 +55,6 @@ function spanToWire(span: OtlpSpan): Record<string, unknown> {
     startTimeUnixNano: span.startTimeUnixNano,
     endTimeUnixNano: span.endTimeUnixNano,
     attributes: span.attributes.map(attributeToWire),
-    ...(span.status === undefined ? {} : { status: span.status })
-  }
-}
-
-function spanFromWire(span: {
-  traceId: Uint8Array
-  spanId: Uint8Array
-  parentSpanId?: Uint8Array
-  name: string
-  kind: number
-  startTimeUnixNano: string
-  endTimeUnixNano: string
-  attributes: Array<{ key: string; value: OtlpKeyValue['value'] }>
-  status?: { code: number; message?: string }
-}): OtlpSpan {
-  const parentSpanId = span.parentSpanId
-  return {
-    traceId: bytesToHex(span.traceId),
-    spanId: bytesToHex(span.spanId),
-    ...(parentSpanId === undefined || parentSpanId.length === 0 ? {} : { parentSpanId: bytesToHex(parentSpanId) }),
-    name: span.name,
-    kind: span.kind,
-    startTimeUnixNano: span.startTimeUnixNano,
-    endTimeUnixNano: span.endTimeUnixNano,
-    attributes: span.attributes.map(attributeFromWire),
     ...(span.status === undefined ? {} : { status: span.status })
   }
 }
@@ -118,32 +85,5 @@ export function encodeExportRequest(request: OtlpExportTraceServiceRequest): Uin
 export function decodeExportRequest(bytes: Uint8Array): OtlpExportTraceServiceRequest {
   const type = exportRequestType()
   const decoded = type.decode(bytes)
-  const decodedObject = type.toObject(decoded, { longs: String, enums: Number, bytes: Buffer, defaults: true }) as {
-    resourceSpans: Array<{
-      resource: { attributes: Array<{ key: string; value: OtlpKeyValue['value'] }> }
-      scopeSpans: Array<{
-        scope: { name: string; version?: string }
-        spans: Array<{
-          traceId: Uint8Array
-          spanId: Uint8Array
-          parentSpanId?: Uint8Array
-          name: string
-          kind: number
-          startTimeUnixNano: string
-          endTimeUnixNano: string
-          attributes: Array<{ key: string; value: OtlpKeyValue['value'] }>
-          status?: { code: number; message?: string }
-        }>
-      }>
-    }>
-  }
-  return {
-    resourceSpans: decodedObject.resourceSpans.map((resourceSpan) => ({
-      resource: { attributes: resourceSpan.resource.attributes.map(attributeFromWire) },
-      scopeSpans: resourceSpan.scopeSpans.map((scopeSpan) => ({
-        scope: scopeSpan.scope,
-        spans: scopeSpan.spans.map(spanFromWire)
-      }))
-    }))
-  }
+  return validateOtlpExportRequest(type.toObject(decoded, { longs: String, enums: Number, bytes: Buffer, arrays: true }))
 }

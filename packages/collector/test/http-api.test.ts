@@ -79,6 +79,64 @@ describe('HTTP ingest and read APIs', () => {
     })
   })
 
+  it('filters spans server-side and clears them on request', async () => {
+    const baseUrl = await startCollector()
+    await collector.store.insertBatch('shop', {
+      spans: [
+        { ...sampleSpan, id: 'f1', statusCode: 200, timing: { start: 10, ttfb: null, duration: 5 } },
+        { ...sampleSpan, id: 'f2', method: 'POST', statusCode: 500, timing: { start: 20, ttfb: null, duration: 300 } }
+      ],
+      childSpans: []
+    })
+    const filtered = (await (await fetch(`${baseUrl}/api/spans?status=5xx&method=POST&minDurationMs=100`)).json()) as RequestSpan[]
+    expect(filtered.map((span) => span.id)).toEqual(['f2'])
+    const byPath = (await (await fetch(`${baseUrl}/api/spans?q=users&app=shop&before=15`)).json()) as RequestSpan[]
+    expect(byPath.map((span) => span.id)).toEqual(['f1'])
+    const invalid = await fetch(`${baseUrl}/api/spans?status=9xx`)
+    expect(invalid.status).toBe(400)
+    const refused = await fetch(`${baseUrl}/api/spans`, { method: 'DELETE' })
+    expect(refused.status).toBe(415)
+    const events: string[] = []
+    collector.hub.subscribe((event) => events.push(event.type))
+    const cleared = await fetch(`${baseUrl}/api/spans`, { method: 'DELETE', headers: { 'content-type': 'application/json' } })
+    expect(cleared.status).toBe(204)
+    expect(await collector.store.recentSpans(10)).toHaveLength(0)
+    expect(events).toContain('spans-cleared')
+  })
+
+  it('exports filtered spans as a HAR file', async () => {
+    const baseUrl = await startCollector()
+    await collector.store.insertBatch('shop', {
+      spans: [
+        { ...sampleSpan, id: 'har-a', actualPath: '/api/users?page=1', timing: { start: 10, ttfb: null, duration: 5 } },
+        { ...sampleSpan, id: 'har-b', method: 'DELETE', statusCode: 500, timing: { start: 20, ttfb: null, duration: 7 } }
+      ],
+      childSpans: []
+    })
+    const response = await fetch(`${baseUrl}/api/spans.har?status=2xx&baseUrl=${encodeURIComponent('http://localhost:3000')}`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-disposition')).toContain('.har')
+    const har = (await response.json()) as { log: { entries: Array<{ request: { url: string } }> } }
+    expect(har.log.entries.map((entry) => entry.request.url)).toEqual(['http://localhost:3000/api/users?page=1'])
+    const invalidBase = await fetch(`${baseUrl}/api/spans.har?baseUrl=notaurl`)
+    expect(invalidBase.status).toBe(400)
+  })
+
+  it('lists connected apps for dashboard hydration', async () => {
+    const baseUrl = await startCollector()
+    await fetch(`${baseUrl}/ingest`, {
+      method: 'POST',
+      body: encodeWireMessage({
+        type: 'handshake',
+        protocolVersion: PROTOCOL_VERSION,
+        app: { name: 'hydrated-app', framework: 'hono', runtime: 'edge' },
+        routes: []
+      })
+    })
+    const apps = (await (await fetch(`${baseUrl}/api/apps`)).json()) as Array<{ name: string; connected: boolean; framework: string }>
+    expect(apps).toEqual([expect.objectContaining({ name: 'hydrated-app', connected: true, framework: 'hono' })])
+  })
+
   it('returns 404 for unknown span ids', async () => {
     const baseUrl = await startCollector()
     const response = await fetch(`${baseUrl}/api/spans/missing`)

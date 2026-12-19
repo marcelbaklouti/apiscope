@@ -18,6 +18,13 @@ describe('createCollector', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
   })
 
+  it('refuses a non-loopback bind without ingest auth unless allowInsecure is set', async () => {
+    const dashboardAuth = { authenticate: async () => null, routes: new Map(), requiresLoginRedirect: true, mode: 'password' as const }
+    expect(() => createCollector({ dbPath: ':memory:', port: 0, host: '0.0.0.0', dashboardAuth })).toThrow(/ingest auth/)
+    collector = createCollector({ dbPath: ':memory:', port: 0, host: '0.0.0.0', dashboardAuth, allowInsecure: true })
+    await collector.listen()
+  })
+
   it('returns 404 for unknown paths', async () => {
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const address = await collector.listen()

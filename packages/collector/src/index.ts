@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import packageJson from '../package.json' with { type: 'json' }
 import { resolveAdvisorConfig } from '@apiscope/advisor'
-import { generateScenario } from '@apiscope/load'
+import { evaluateAssertions, generateScenario, spansToHar, type LoadAssertions, type LoadRunResult } from '@apiscope/load'
 import { buildDependencyGraph, type SpanWithChildren } from './analysis/dependencies'
 import { detectNPlusOne } from './analysis/nplusone'
 import { createDashboardAuthenticator, type DashboardAuthenticator } from './auth/dashboard-auth'
@@ -9,7 +10,8 @@ import { IngestProcessor } from './ingest'
 import { computeInsights, resolveAdvisorConfigFromMeta } from './insights'
 import { InProcessLiveTransport } from './live-hub'
 import type { LiveTransport } from './live/live-transport'
-import { startLoadRun, type LoadRunRequest } from './load-runs'
+import { LoadRunRejectedError, resolveLoadRunPolicy, validateLoadRunRequest } from './load-run-request'
+import { createLoadRunCoordinator, LoadRunBusyError } from './load-runs'
 import { createMetrics } from './metrics'
 import { createOtlpExporter } from './otlp/exporter'
 import { createOtlpGrpcServer } from './otlp/receiver-grpc'
@@ -17,15 +19,19 @@ import { createOtlpHttpHandler } from './otlp/receiver-http'
 import { ProfileChannelRegistry, type ProfileResult } from './profiles/registry'
 import { ProfileResultStore } from './profiles/store'
 import { buildSafeMeta } from './safe-meta'
+import { parseSpanFilter } from './span-filter'
+import { createAppRegistry } from './app-registry'
+import { replaySpan, ReplayRejectedError } from './replay'
 import { createKeepAllSampler } from './sampling/sampler'
 import { createStaticHandler } from './static'
 import { SqliteSpanStore } from './store'
 import type { SpanStore } from './store-interface'
 import { attachWebSockets } from './websocket'
-import { createHttpServer, readBody, sendJson, type CollectorOptions, type DynamicHandler, type RouteHandler } from './server'
+import { createRequestGuard, isLoopbackBindHost } from './request-guard'
+import { DEFAULT_MAX_BODY_BYTES, createHttpServer, decodePathSegment, readBody, sendJson, type CollectorOptions, type DynamicHandler, type RouteHandler } from './server'
 
 export type { CollectorOptions }
-export type { SpanStore, RouteStats, StoredLoadRun, StoredLoadRunSummary } from './store-interface'
+export type { SpanStore, SpanFilter, StatusClass, RouteStats, StoredLoadRun, StoredLoadRunSummary } from './store-interface'
 export { SqliteSpanStore } from './store'
 export { InProcessLiveTransport, LiveHub } from './live-hub'
 export type { LiveEvent } from './live-events'
@@ -56,31 +62,32 @@ export interface Collector {
   requestProfile(appName: string, durationMs: number): Promise<ProfileResult>
 }
 
+const COLLECTOR_VERSION: string = packageJson.version
 const N_PLUS_ONE_RECENT_SPAN_WINDOW = 200
 const DEPENDENCY_GRAPH_RECENT_SPAN_WINDOW = 200
 const SCENARIO_RECENT_SPAN_LIMIT = 1000
+const INSIGHTS_CACHE_MAX_AGE_MS = 30_000
 const SCENARIO_DEFAULT_WINDOW_MS = 5 * 60 * 1000
+const LOAD_RUN_BODY_LIMIT_BYTES = 1024 * 1024
+const REPLAY_BODY_LIMIT_BYTES = 8 * 1024
+const PROFILE_BODY_LIMIT_BYTES = 8 * 1024
+const PROFILE_MIN_DURATION_MS = 1000
+const PROFILE_MAX_DURATION_MS = 60_000
 
 async function loadRecentSpansWithChildren(store: SpanStore, limit: number): Promise<SpanWithChildren[]> {
   const recentSpans = await store.recentSpans(limit)
-  const spansWithChildren: SpanWithChildren[] = []
-  for (const span of recentSpans) {
-    const detail = await store.spanById(span.id)
-    if (detail === null) continue
-    spansWithChildren.push({ span: detail.span, childSpans: detail.childSpans })
-  }
-  return spansWithChildren
+  const childrenByParent = await store.childSpansByParentIds(recentSpans.map((span) => span.id))
+  return recentSpans.map((span) => ({ span, childSpans: childrenByParent.get(span.id) ?? [] }))
 }
 
 async function countNPlusOneRequestsByRoute(store: SpanStore): Promise<Map<string, number>> {
-  const recentSpans = await store.recentSpans(N_PLUS_ONE_RECENT_SPAN_WINDOW)
+  const recentSpans = (await store.recentSpans(N_PLUS_ONE_RECENT_SPAN_WINDOW)).filter((span) => span.routePattern !== null)
+  const childrenByParent = await store.childSpansByParentIds(recentSpans.map((span) => span.id))
   const counts = new Map<string, number>()
   for (const span of recentSpans) {
-    if (span.routePattern === null) continue
-    const detail = await store.spanById(span.id)
-    if (detail === null) continue
-    const groups = detectNPlusOne(detail.childSpans)
-    if (groups.length === 0) continue
+    const childSpans = childrenByParent.get(span.id)
+    if (childSpans === undefined || childSpans.length === 0) continue
+    if (detectNPlusOne(childSpans).length === 0) continue
     const key = `${span.method} ${span.routePattern}`
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
@@ -115,10 +122,6 @@ function createInlineNoneDashboardAuthenticator(): DashboardAuthenticator {
     requiresLoginRedirect: false,
     mode: 'none'
   }
-}
-
-function isLoopbackHost(host: string): boolean {
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1'
 }
 
 const guardExemptRoutes = new Set(['GET /health', 'GET /metrics', 'POST /ingest', 'GET /api/session'])
@@ -185,9 +188,22 @@ export function createCollector(options: CollectorOptions): Collector {
   const ingestAuth = options.ingestAuth ?? createNoneIngestAuthenticator()
   const dashboardAuth = options.dashboardAuth ?? createInlineNoneDashboardAuthenticator()
   const advisorConfig = options.advisor !== undefined ? resolveAdvisorConfig(options.advisor) : resolveAdvisorConfigFromMeta(options.meta)
-  if (dashboardAuth.mode === 'none' && !isLoopbackHost(host) && options.allowInsecure !== true) {
+  if (dashboardAuth.mode === 'none' && !isLoopbackBindHost(host) && options.allowInsecure !== true) {
     throw new Error('refusing to start: dashboard auth is "none" on a non-loopback host; set allowInsecure to override (insecure)')
   }
+  if (options.ingestAuth === undefined && !isLoopbackBindHost(host) && options.allowInsecure !== true) {
+    throw new Error(
+      'refusing to start: ingest auth is "none" on a non-loopback host; configure production.ingestAuth tokens or set allowInsecure to override (insecure)'
+    )
+  }
+  const loadRunPolicy = resolveLoadRunPolicy(options.load)
+  const loadRuns = createLoadRunCoordinator(store, hub)
+  const appRegistry = createAppRegistry(hub)
+  let spanDataVersion = 0
+  let cachedInsights: { version: number; computedAt: number; payload: unknown } | null = null
+  const unsubscribeDataVersion = hub.subscribe((event) => {
+    if (event.type === 'spans' || event.type === 'spans-cleared' || event.type === 'registry') spanDataVersion += 1
+  })
   const routes = new Map<string, RouteHandler>()
   routes.set('GET /health', (request, response) => sendJson(response, 200, { status: 'ok' }))
   routes.set('GET /metrics', async (request, response) => {
@@ -204,9 +220,40 @@ export function createCollector(options: CollectorOptions): Collector {
   routes.set('POST /ingest', handleIngest(processor, ingestAuth))
   routes.set('GET /api/spans', async (request, response, url) => {
     const requested = Number(url.searchParams.get('limit') ?? '100')
-    const limit = Number.isFinite(requested) ? Math.min(Math.max(1, requested), 1000) : 100
-    const loadRunId = url.searchParams.get('loadRunId')
-    sendJson(response, 200, loadRunId === null ? await store.recentSpans(limit) : await store.spansByLoadRun(loadRunId, limit))
+    const limit = Number.isFinite(requested) ? Math.min(Math.max(1, Math.floor(requested)), 1000) : 100
+    const parsed = parseSpanFilter(url.searchParams)
+    if (!parsed.ok) {
+      sendJson(response, 400, { error: parsed.error })
+      return
+    }
+    sendJson(response, 200, await store.searchSpans(parsed.filter, limit))
+  })
+  routes.set('GET /api/spans.har', async (request, response, url) => {
+    const requested = Number(url.searchParams.get('limit') ?? '1000')
+    const limit = Number.isFinite(requested) ? Math.min(Math.max(1, Math.floor(requested)), 5000) : 1000
+    const parsed = parseSpanFilter(url.searchParams)
+    if (!parsed.ok) {
+      sendJson(response, 400, { error: parsed.error })
+      return
+    }
+    const baseUrl = url.searchParams.get('baseUrl') ?? 'http://localhost:3000'
+    if (!URL.canParse(baseUrl) || !/^https?:$/.test(new URL(baseUrl).protocol)) {
+      sendJson(response, 400, { error: 'baseUrl must be an absolute http or https URL' })
+      return
+    }
+    const spans = await store.searchSpans(parsed.filter, limit)
+    const har = spansToHar(spans, { baseUrl, creatorVersion: COLLECTOR_VERSION })
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      'content-disposition': `attachment; filename="apiscope-${new Date().toISOString().replace(/[:.]/g, '-')}.har"`
+    })
+    response.end(JSON.stringify(har))
+  })
+  routes.set('DELETE /api/spans', async (request, response) => {
+    await store.clearSpans()
+    hub.publish({ type: 'spans-cleared' })
+    response.writeHead(204)
+    response.end()
   })
   routes.set('GET /api/routes', async (request, response) => {
     const registryEntries = await store.listRoutes()
@@ -217,17 +264,26 @@ export function createCollector(options: CollectorOptions): Collector {
     }))
     sendJson(response, 200, withIndicator)
   })
+  routes.set('GET /api/apps', (request, response) => sendJson(response, 200, appRegistry.list()))
   routes.set('GET /api/route-stats', async (request, response) => sendJson(response, 200, await store.routeStats()))
   routes.set('GET /api/insights', async (request, response) => {
+    const now = Date.now()
+    if (cachedInsights !== null && cachedInsights.version === spanDataVersion && now - cachedInsights.computedAt < INSIGHTS_CACHE_MAX_AGE_MS) {
+      sendJson(response, 200, cachedInsights.payload)
+      return
+    }
+    const versionAtStart = spanDataVersion
     try {
       const result = await computeInsights(store, advisorConfig)
-      sendJson(response, 200, {
+      const payload = {
         findings: result.findings,
         rulesRun: result.rulesRun,
         insufficientData: result.insufficientData,
         advisorEnabled: advisorConfig.enabled,
         windowSampleSize: result.windowSampleSize
-      })
+      }
+      cachedInsights = { version: versionAtStart, computedAt: now, payload }
+      sendJson(response, 200, payload)
     } catch {
       sendJson(response, 200, {
         findings: [],
@@ -257,35 +313,42 @@ export function createCollector(options: CollectorOptions): Collector {
   routes.set('GET /api/meta', (request, response) => sendJson(response, 200, { meta: buildSafeMeta(options.meta) }))
   routes.set('GET /api/load-runs', async (request, response) => sendJson(response, 200, await store.listLoadRuns()))
   routes.set('POST /api/load-runs', async (request, response) => {
-    const raw = await readBody(request)
+    const raw = await readBody(request, LOAD_RUN_BODY_LIMIT_BYTES)
+    let parsed: unknown
     try {
-      const parsed = JSON.parse(raw) as LoadRunRequest
-      const { runId } = startLoadRun(parsed, store, hub)
+      parsed = JSON.parse(raw)
+    } catch {
+      sendJson(response, 400, { error: 'request body must be valid JSON' })
+      return
+    }
+    try {
+      const { runId } = loadRuns.start(validateLoadRunRequest(parsed, loadRunPolicy))
       sendJson(response, 202, { runId })
     } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : 'invalid request' })
+      if (error instanceof LoadRunBusyError) sendJson(response, 409, { error: error.message, activeRunId: error.activeRunId })
+      else if (error instanceof LoadRunRejectedError) sendJson(response, 400, { error: error.message })
+      else throw error
     }
   })
   routes.set('POST /api/profiles', async (request, response) => {
-    const raw = await readBody(request)
+    const raw = await readBody(request, PROFILE_BODY_LIMIT_BYTES)
     try {
       const { appName, durationMs } = JSON.parse(raw) as { appName?: string; durationMs?: number }
       if (typeof appName !== 'string' || appName === '') throw new Error('appName is required')
-      if (typeof durationMs !== 'number' || durationMs <= 0) throw new Error('durationMs must be a positive number')
-      const result = await profileChannel.requestProfile(appName, durationMs)
+      if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) throw new Error('durationMs must be a positive number')
+      const clampedDurationMs = Math.min(Math.max(durationMs, PROFILE_MIN_DURATION_MS), PROFILE_MAX_DURATION_MS)
+      const result = await profileChannel.requestProfile(appName, clampedDurationMs)
       if (!result.ok || result.flamegraph === undefined || result.pprofBase64 === undefined) {
         sendJson(response, 502, { error: result.error ?? 'profile capture failed' })
         return
       }
-      const profileId = `profile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      profileResults.put({
-        id: profileId,
+      const stored = profileResults.add({
         appName,
         capturedAt: Date.now(),
         flamegraph: result.flamegraph,
         pprofBase64: result.pprofBase64
       })
-      sendJson(response, 202, { profileId })
+      sendJson(response, 202, { profileId: stored.id })
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : 'invalid request' })
     }
@@ -293,30 +356,56 @@ export function createCollector(options: CollectorOptions): Collector {
   const spanDetailHandler: DynamicHandler = async (request, response, url) => {
     const match = url.pathname.match(/^\/api\/spans\/([^/]+)$/)
     if (request.method !== 'GET' || match === null || match[1] === undefined) return false
-    const detail = await store.spanById(decodeURIComponent(match[1]))
+    const detail = await store.spanById(decodePathSegment(match[1]))
     if (detail === null) sendJson(response, 404, { error: 'not-found' })
     else sendJson(response, 200, { ...detail, nPlusOne: detectNPlusOne(detail.childSpans) })
+    return true
+  }
+  const spanReplayHandler: DynamicHandler = async (request, response, url) => {
+    const match = url.pathname.match(/^\/api\/spans\/([^/]+)\/replay$/)
+    if (request.method !== 'POST' || match === null || match[1] === undefined) return false
+    const raw = await readBody(request, REPLAY_BODY_LIMIT_BYTES)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      sendJson(response, 400, { error: 'request body must be valid JSON' })
+      return true
+    }
+    const detail = await store.spanById(decodePathSegment(match[1]))
+    if (detail === null) {
+      sendJson(response, 404, { error: 'not-found' })
+      return true
+    }
+    const baseUrl = typeof parsed === 'object' && parsed !== null ? (parsed as { baseUrl?: unknown }).baseUrl : undefined
+    try {
+      sendJson(response, 200, await replaySpan(detail.span, baseUrl, loadRunPolicy))
+    } catch (error) {
+      if (error instanceof ReplayRejectedError) sendJson(response, 400, { error: error.message })
+      else sendJson(response, 502, { error: `replay failed: ${error instanceof Error ? error.message : String(error)}` })
+    }
     return true
   }
   const loadRunDetailHandler: DynamicHandler = async (request, response, url) => {
     const match = url.pathname.match(/^\/api\/load-runs\/([^/]+)$/)
     if (request.method !== 'GET' || match === null || match[1] === undefined) return false
-    const stored = await store.loadRunById(decodeURIComponent(match[1]))
+    const stored = await store.loadRunById(decodePathSegment(match[1]))
     if (stored === null) {
       sendJson(response, 404, { error: 'not-found' })
       return true
     }
     const { scenario, assertions } = JSON.parse(stored.scenarioJson) as {
       scenario: unknown
-      assertions: unknown
+      assertions: LoadAssertions | null
     }
-    const result = JSON.parse(stored.resultJson) as unknown
+    const result = JSON.parse(stored.resultJson) as LoadRunResult
     sendJson(response, 200, {
       id: stored.id,
       name: stored.name,
       startedAt: stored.startedAt,
       scenario,
       assertions,
+      assertionOutcomes: assertions === null || assertions === undefined ? [] : evaluateAssertions(result, assertions),
       result
     })
     return true
@@ -324,7 +413,7 @@ export function createCollector(options: CollectorOptions): Collector {
   const profileDetailHandler: DynamicHandler = (request, response, url) => {
     const match = url.pathname.match(/^\/api\/profiles\/([^/]+)$/)
     if (request.method !== 'GET' || match === null || match[1] === undefined) return false
-    const stored = profileResults.get(decodeURIComponent(match[1]))
+    const stored = profileResults.get(decodePathSegment(match[1]))
     if (stored === null) sendJson(response, 404, { error: 'not-found' })
     else sendJson(response, 200, { id: stored.id, appName: stored.appName, capturedAt: stored.capturedAt, flamegraph: stored.flamegraph })
     return true
@@ -332,7 +421,7 @@ export function createCollector(options: CollectorOptions): Collector {
   const profilePprofHandler: DynamicHandler = (request, response, url) => {
     const match = url.pathname.match(/^\/api\/profiles\/([^/]+)\/pprof$/)
     if (request.method !== 'GET' || match === null || match[1] === undefined) return false
-    const stored = profileResults.get(decodeURIComponent(match[1]))
+    const stored = profileResults.get(decodePathSegment(match[1]))
     if (stored === null) {
       sendJson(response, 404, { error: 'not-found' })
       return true
@@ -354,6 +443,7 @@ export function createCollector(options: CollectorOptions): Collector {
       : null
   const dynamicHandlers: DynamicHandler[] = [
     spanDetailHandler,
+    spanReplayHandler,
     loadRunDetailHandler,
     profilePprofHandler,
     profileDetailHandler,
@@ -365,8 +455,15 @@ export function createCollector(options: CollectorOptions): Collector {
     guardedRoutes.set(route, wrapWithDashboardGuard(route, handler, dashboardAuth))
   }
   const guardedDynamicHandlers = dynamicHandlers.map((handler) => wrapDynamicWithDashboardGuard(handler, dashboardAuth))
-  const server: Server = createHttpServer(guardedRoutes, guardedDynamicHandlers, options.tls)
-  attachWebSockets(server, processor, hub, ingestAuth, metrics, profileChannel, dashboardAuth)
+  const requestGuard = createRequestGuard({ bindHost: host, ...(options.allowedHosts === undefined ? {} : { allowedHosts: options.allowedHosts }) })
+  const server: Server = createHttpServer(guardedRoutes, guardedDynamicHandlers, options.tls, {
+    guard: requestGuard,
+    ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes })
+  })
+  attachWebSockets(server, processor, hub, ingestAuth, metrics, profileChannel, dashboardAuth, {
+    guard: requestGuard,
+    maxPayloadBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  })
   const otlpGrpcServer =
     options.otlpIngest?.grpc === true
       ? createOtlpGrpcServer({
@@ -374,7 +471,8 @@ export function createCollector(options: CollectorOptions): Collector {
           port: options.otlpIngest.grpcPort ?? 4317,
           appName: options.otlpIngest.appName ?? 'otlp',
           ingestAuth,
-          ingest: (appName, spans, childSpans) => processor.ingestSpans(appName, spans, childSpans)
+          ingest: (appName, spans, childSpans) => processor.ingestSpans(appName, spans, childSpans),
+          ...(options.tls === undefined ? {} : { tls: options.tls })
         })
       : null
   const collector: Collector = {
@@ -404,6 +502,8 @@ export function createCollector(options: CollectorOptions): Collector {
       return address
     },
     close() {
+      appRegistry.close()
+      unsubscribeDataVersion()
       return new Promise((resolve, reject) => {
         server.close((error) => {
           void Promise.resolve(otlpGrpcServer === null ? undefined : otlpGrpcServer.stop())

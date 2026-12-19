@@ -52,6 +52,36 @@ const sampleSpan: RequestSpan = {
 }
 
 describe('WebSocket ingest and live subscriptions', () => {
+  it('delivers each live event to every subscriber and keeps streaming after one leaves', async () => {
+    collector = createCollector({ dbPath: ':memory:', port: 0 })
+    const { port } = await collector.listen()
+    const leaving = await connect(`ws://127.0.0.1:${port}/ws/live`)
+    const staying = await connect(`ws://127.0.0.1:${port}/ws/live`)
+    const leavingMessages = messageQueue(leaving)
+    const stayingMessages = messageQueue(staying)
+    const ingest = await connect(`ws://127.0.0.1:${port}/ws/ingest`)
+    const ingestMessages = messageQueue(ingest)
+    ingest.send(
+      encodeWireMessage({ type: 'handshake', protocolVersion: PROTOCOL_VERSION, app: { name: 'fan-out', framework: 'express', runtime: 'node' }, routes: [] })
+    )
+    await ingestMessages.next()
+    const connected = { type: 'app-connected', app: { name: 'fan-out', framework: 'express', runtime: 'node' } }
+    expect(await leavingMessages.next()).toEqual(connected)
+    expect(await stayingMessages.next()).toEqual(connected)
+    await stayingMessages.next()
+    const leavingClosed = new Promise((resolve) => leaving.once('close', resolve))
+    leaving.close()
+    await leavingClosed
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    ingest.send(
+      encodeWireMessage({ type: 'span-batch', protocolVersion: PROTOCOL_VERSION, spans: [sampleSpan], childSpans: [], droppedCount: 0 })
+    )
+    await ingestMessages.next()
+    expect(await stayingMessages.next()).toEqual({ type: 'spans', appName: 'fan-out', spans: [sampleSpan], childSpans: [] })
+    staying.close()
+    ingest.close()
+  })
+
   it('streams adapter batches to live subscribers', async () => {
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const { port } = await collector.listen()

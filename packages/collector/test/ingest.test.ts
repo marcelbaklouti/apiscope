@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeWireMessage, PROTOCOL_VERSION } from '@apiscope/core'
-import type { RequestSpan } from '@apiscope/core'
+import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import { IngestProcessor } from '../src/ingest'
 import { LiveHub } from '../src/live-hub'
 import { createMetrics } from '../src/metrics'
-import { createKeepAllSampler } from '../src/sampling/sampler'
+import { createKeepAllSampler, type Sampler } from '../src/sampling/sampler'
 import { SqliteSpanStore } from '../src/store'
 
 const sampleSpan: RequestSpan = {
@@ -27,7 +27,43 @@ function setup() {
   return { processor: new IngestProcessor(store, hub, createKeepAllSampler(), createMetrics()), store, events }
 }
 
+function lateChild(parentSpanId: string, id: string): ChildSpan {
+  return {
+    kind: 'fetch',
+    id,
+    parentSpanId,
+    traceId: 't1',
+    url: 'http://audit.local/log',
+    method: 'POST',
+    statusCode: 202,
+    timing: { start: 3, ttfb: 1, duration: 9 }
+  }
+}
+
+function spanBatch(spans: RequestSpan[], childSpans: ChildSpan[]): string {
+  return encodeWireMessage({ type: 'span-batch', protocolVersion: PROTOCOL_VERSION, spans, childSpans, droppedCount: 0 })
+}
+
 describe('IngestProcessor', () => {
+  it('keeps child spans that arrive in a later batch than their stored parent', async () => {
+    const { processor, store, events } = setup()
+    const session = { appName: 'demo' as string | null }
+    await processor.process(spanBatch([sampleSpan], []), session)
+    await processor.process(spanBatch([], [lateChild('s1', 'late-1')]), session)
+    expect((await store.spanById('s1'))?.childSpans.map((child) => child.id)).toEqual(['late-1'])
+    expect(events.at(-1)).toEqual({ type: 'spans', appName: 'demo', spans: [], childSpans: [lateChild('s1', 'late-1')] })
+  })
+
+  it('drops late child spans whose parent was sampled out or never seen', async () => {
+    const store = new SqliteSpanStore(':memory:')
+    const dropEverything: Sampler = { keep: () => false }
+    const processor = new IngestProcessor(store, new LiveHub(), dropEverything, createMetrics())
+    const session = { appName: 'demo' as string | null }
+    await processor.process(spanBatch([sampleSpan], []), session)
+    await processor.process(spanBatch([], [lateChild('s1', 'late-1'), lateChild('unknown', 'late-2')]), session)
+    expect(await store.childSpansByParentIds(['s1', 'unknown'])).toEqual(new Map())
+  })
+
   it('registers app and routes on handshake and publishes events', async () => {
     const { processor, store, events } = setup()
     const session = { appName: null as string | null }

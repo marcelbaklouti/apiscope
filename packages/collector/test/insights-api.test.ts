@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { encodeWireMessage, PROTOCOL_VERSION } from '@apiscope/core'
 import type { CapturedPayload, DbChildSpan, RequestSpan } from '@apiscope/core'
 import { createCollector, type Collector } from '../src/index'
 import type { SpanStore } from '../src/store-interface'
@@ -31,6 +32,35 @@ async function seed(collector: Collector) {
 }
 
 describe('GET /api/insights', () => {
+  it('reuses the last analysis until new spans arrive', async () => {
+    collector = createCollector({ dbPath: ':memory:', port: 0 })
+    const { port } = await collector.listen()
+    await seed(collector)
+    const recentSpansSpy = vi.spyOn(collector.store, 'recentSpans')
+    const insightsUrl = `http://127.0.0.1:${port}/api/insights`
+    const first = (await (await fetch(insightsUrl)).json()) as { windowSampleSize: number }
+    const second = (await (await fetch(insightsUrl)).json()) as { windowSampleSize: number }
+    expect(second).toEqual(first)
+    expect(recentSpansSpy).toHaveBeenCalledTimes(1)
+    await fetch(`http://127.0.0.1:${port}/ingest`, {
+      method: 'POST',
+      body: encodeWireMessage({ type: 'handshake', protocolVersion: PROTOCOL_VERSION, app: { name: 'demo', framework: 'express', runtime: 'node' }, routes: [{ method: 'GET', pattern: '/api/report' }] })
+    })
+    await fetch(`http://127.0.0.1:${port}/ingest`, {
+      method: 'POST',
+      headers: { 'x-apiscope-app': 'demo' },
+      body: encodeWireMessage({
+        type: 'span-batch',
+        protocolVersion: PROTOCOL_VERSION,
+        spans: [{ id: 'fresh', traceId: 'fresh', method: 'GET', routePattern: '/api/report', actualPath: '/api/report', statusCode: 200, timing: { start: 0, ttfb: 5, duration: 60 }, framework: 'express', runtime: 'node' }],
+        childSpans: [],
+        droppedCount: 0
+      })
+    })
+    const third = (await (await fetch(insightsUrl)).json()) as { windowSampleSize: number }
+    expect(third.windowSampleSize).toBe(first.windowSampleSize + 1)
+  })
+
   it('returns findings over a seeded store', async () => {
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const { port } = await collector.listen()
@@ -86,7 +116,10 @@ describe('GET /api/insights', () => {
       async listRoutes() { return [] },
       async recentSpans() { return [] },
       async spansByLoadRun() { return [] },
+      async searchSpans() { return [] },
+      async clearSpans() {},
       async spanById() { return null },
+      async childSpansByParentIds() { return new Map() },
       async routeStats(): Promise<never> { throw new Error('store down') },
       async insertLoadRun() {},
       async listLoadRuns() { return [] },

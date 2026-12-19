@@ -24,6 +24,21 @@ export interface StoredLoadRunSummary {
   startedAt: number
 }
 
+export type StatusClass = '1xx' | '2xx' | '3xx' | '4xx' | '5xx'
+
+export interface SpanFilter {
+  method?: string
+  routePattern?: string
+  statusClass?: StatusClass
+  statusCode?: number
+  minDurationMs?: number
+  appName?: string
+  pathContains?: string
+  loadRunId?: string
+  errorsOnly?: boolean
+  before?: number
+}
+
 export interface SpanStore {
   readonly recoveredFromCorruption: boolean
   insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<void>
@@ -31,7 +46,10 @@ export interface SpanStore {
   listRoutes(): Promise<Array<{ appName: string } & RouteRegistryEntry>>
   recentSpans(limit: number): Promise<RequestSpan[]>
   spansByLoadRun(loadRunId: string, limit: number): Promise<RequestSpan[]>
+  searchSpans(filter: SpanFilter, limit: number): Promise<RequestSpan[]>
+  clearSpans(): Promise<void>
   spanById(id: string): Promise<{ span: RequestSpan; childSpans: ChildSpan[] } | null>
+  childSpansByParentIds(parentSpanIds: readonly string[]): Promise<Map<string, ChildSpan[]>>
   routeStats(): Promise<RouteStats[]>
   insertLoadRun(run: StoredLoadRun): Promise<void>
   listLoadRuns(): Promise<StoredLoadRunSummary[]>

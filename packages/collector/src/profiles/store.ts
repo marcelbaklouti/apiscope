@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type { FlameNode } from '@apiscope/core'
 
 export interface StoredProfile {
@@ -10,8 +11,18 @@ export interface StoredProfile {
 
 const MAX_STORED_PROFILES = 50
 
+export function newProfileId(): string {
+  return randomBytes(16).toString('hex')
+}
+
 export class ProfileResultStore {
   private readonly profilesById = new Map<string, StoredProfile>()
+
+  add(profile: Omit<StoredProfile, 'id'>): StoredProfile {
+    const stored: StoredProfile = { ...profile, id: newProfileId() }
+    this.put(stored)
+    return stored
+  }
 
   put(profile: StoredProfile): void {
     this.profilesById.set(profile.id, profile)

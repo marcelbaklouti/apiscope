@@ -1,10 +1,11 @@
-import { loadPackageDefinition, Server, ServerCredentials, status, type handleUnaryCall, type Metadata, type ServiceClientConstructor } from '@grpc/grpc-js'
+import { loadPackageDefinition, Server, ServerCredentials, status, type handleUnaryCall, type Metadata, type ServiceClientConstructor, type ServiceError } from '@grpc/grpc-js'
 import { loadSync } from '@grpc/proto-loader'
 import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { IngestAuthenticator } from '../auth/ingest-auth'
-import { exportRequestToSpans, type OtlpExportTraceServiceRequest, type OtlpKeyValue, type OtlpResourceSpans } from './mapping'
+import type { TlsOptions } from '../server'
+import { exportRequestToSpans, groupExportRequestByAppName, OtlpValidationError, validateOtlpExportRequest, type OtlpExportTraceServiceRequest } from './mapping'
 import { protoRootDirectory } from './proto'
 
 export interface OtlpGrpcServerDeps {
@@ -12,6 +13,7 @@ export interface OtlpGrpcServerDeps {
   host: string
   appName?: string
   ingestAuth?: IngestAuthenticator
+  tls?: TlsOptions
   ingest(appName: string, spans: RequestSpan[], childSpans: ChildSpan[]): Promise<void>
 }
 
@@ -29,76 +31,19 @@ export interface OtlpGrpcServer {
   stop(): Promise<void>
 }
 
-interface DecodedKeyValue {
-  key: string
-  value: OtlpKeyValue['value']
+const shutdownGraceMillis = 5_000
+
+function grpcError(code: status, details: string): Partial<ServiceError> {
+  return { code, details, message: details, name: 'Error' }
 }
 
-interface DecodedSpan {
-  traceId: Buffer
-  spanId: Buffer
-  parentSpanId?: Buffer
-  name: string
-  kind: number
-  startTimeUnixNano: string
-  endTimeUnixNano: string
-  attributes: DecodedKeyValue[]
-  status?: { code: number; message?: string }
-}
-
-interface DecodedResourceSpans {
-  resource: { attributes: DecodedKeyValue[] }
-  scopeSpans: Array<{ scope: { name: string; version?: string }; spans: DecodedSpan[] }>
-}
-
-interface DecodedExportTraceServiceRequest {
-  resourceSpans: DecodedResourceSpans[]
-}
-
-function bytesToHex(value: Buffer | undefined): string | undefined {
-  if (value === undefined || value.length === 0) return undefined
-  return value.toString('hex')
-}
-
-function toPlainExportRequest(decoded: DecodedExportTraceServiceRequest): OtlpExportTraceServiceRequest {
-  return {
-    resourceSpans: decoded.resourceSpans.map((resourceSpans) => ({
-      resource: { attributes: resourceSpans.resource.attributes },
-      scopeSpans: resourceSpans.scopeSpans.map((scopeSpan) => ({
-        scope: scopeSpan.scope,
-        spans: scopeSpan.spans.map((span) => ({
-          traceId: span.traceId.toString('hex'),
-          spanId: span.spanId.toString('hex'),
-          ...(bytesToHex(span.parentSpanId) === undefined ? {} : { parentSpanId: bytesToHex(span.parentSpanId) as string }),
-          name: span.name,
-          kind: span.kind,
-          startTimeUnixNano: span.startTimeUnixNano,
-          endTimeUnixNano: span.endTimeUnixNano,
-          attributes: span.attributes,
-          ...(span.status === undefined ? {} : { status: span.status })
-        }))
-      }))
-    }))
-  }
-}
-
-function resourceServiceName(resourceSpans: OtlpResourceSpans, fallback: string): string {
-  const attribute = resourceSpans.resource.attributes.find((entry) => entry.key === 'service.name')
-  return attribute?.value.stringValue ?? fallback
-}
-
-function groupByAppName(request: OtlpExportTraceServiceRequest, fallback: string): Map<string, OtlpExportTraceServiceRequest> {
-  const groups = new Map<string, OtlpExportTraceServiceRequest>()
-  for (const resourceSpans of request.resourceSpans) {
-    const appName = resourceServiceName(resourceSpans, fallback)
-    const existing = groups.get(appName)
-    if (existing === undefined) {
-      groups.set(appName, { resourceSpans: [resourceSpans] })
-    } else {
-      existing.resourceSpans.push(resourceSpans)
-    }
-  }
-  return groups
+function serverCredentials(tls: TlsOptions | undefined): ServerCredentials {
+  if (tls === undefined) return ServerCredentials.createInsecure()
+  return ServerCredentials.createSsl(
+    tls.ca === undefined ? null : Buffer.from(tls.ca),
+    [{ private_key: Buffer.from(tls.key), cert_chain: Buffer.from(tls.cert) }],
+    tls.requestCert === true
+  )
 }
 
 export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
@@ -116,32 +61,40 @@ export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
   }
   const TraceServiceDefinition = packageDefinition.opentelemetry.proto.collector.trace.v1.TraceService
   const server = new Server()
-  const exportHandler: handleUnaryCall<DecodedExportTraceServiceRequest, Record<string, never>> = (call, callback) => {
+  const ingestGroups = async (groups: Map<string, OtlpExportTraceServiceRequest>): Promise<void> => {
+    for (const [appName, grouped] of groups) {
+      const { spans, childSpans } = exportRequestToSpans(grouped)
+      await deps.ingest(appName, spans, childSpans)
+    }
+  }
+  const exportHandler: handleUnaryCall<unknown, Record<string, never>> = (call, callback) => {
     let boundAppName: string | undefined
     if (deps.ingestAuth !== undefined) {
       const identity = deps.ingestAuth.authenticate(requestFromMetadata(call.metadata))
       if (identity === null) {
-        callback({ code: status.UNAUTHENTICATED, message: 'unauthorized', name: 'Error' })
+        callback(grpcError(status.UNAUTHENTICATED, 'unauthorized'))
         return
       }
       if (identity.appName !== '') boundAppName = identity.appName
     }
-    const decoded = call.request
-    const exportRequest = toPlainExportRequest(decoded)
-    const groups = boundAppName === undefined ? groupByAppName(exportRequest, fallbackAppName) : new Map([[boundAppName, exportRequest]])
-    void (async () => {
-      for (const [appName, grouped] of groups) {
-        const { spans, childSpans } = exportRequestToSpans(grouped)
-        await deps.ingest(appName, spans, childSpans)
-      }
-      callback(null, {})
-    })()
+    let exportRequest: OtlpExportTraceServiceRequest
+    try {
+      exportRequest = validateOtlpExportRequest(call.request)
+    } catch (error) {
+      const detail = error instanceof OtlpValidationError ? `: ${error.message}` : ''
+      callback(grpcError(status.INVALID_ARGUMENT, `invalid otlp export request${detail}`))
+      return
+    }
+    const groups = boundAppName === undefined ? groupExportRequestByAppName(exportRequest, fallbackAppName) : new Map([[boundAppName, exportRequest]])
+    ingestGroups(groups)
+      .then(() => callback(null, {}))
+      .catch(() => callback(grpcError(status.INTERNAL, 'otlp ingest failed')))
   }
   server.addService(TraceServiceDefinition.service, { Export: exportHandler })
   return {
     start(): Promise<number> {
       return new Promise((resolve, reject) => {
-        server.bindAsync(`${deps.host}:${deps.port}`, ServerCredentials.createInsecure(), (error, boundPort) => {
+        server.bindAsync(`${deps.host}:${deps.port}`, serverCredentials(deps.tls), (error, boundPort) => {
           if (error) {
             reject(error)
             return
@@ -152,7 +105,15 @@ export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
     },
     stop(): Promise<void> {
       return new Promise((resolve) => {
-        server.tryShutdown(() => resolve())
+        const forceTimer = setTimeout(() => {
+          server.forceShutdown()
+          resolve()
+        }, shutdownGraceMillis)
+        forceTimer.unref()
+        server.tryShutdown(() => {
+          clearTimeout(forceTimer)
+          resolve()
+        })
       })
     }
   }

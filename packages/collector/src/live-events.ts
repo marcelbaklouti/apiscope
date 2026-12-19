@@ -13,3 +13,4 @@ export type LiveEvent =
       snapshot: { totalRequests: number; errorCount: number; latencyP95: number }
     }
   | { type: 'load-finished'; runId: string; ok: boolean }
+  | { type: 'spans-cleared' }

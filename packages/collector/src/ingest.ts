@@ -1,4 +1,4 @@
-import { decodeWireMessage, type ChildSpan, type DecodeError, type RequestSpan } from '@apiscope/core'
+import { decodeWireMessage, RecentIdSet, type ChildSpan, type DecodeError, type RequestSpan } from '@apiscope/core'
 import type { LiveTransport } from './live/live-transport'
 import type { CollectorMetrics } from './metrics'
 import type { OtlpExporter } from './otlp/exporter'
@@ -14,7 +14,11 @@ export type IngestResult =
   | { ok: true; appName: string }
   | { ok: false; error: DecodeError | { kind: 'missing-app' } | { kind: 'unsupported-on-ingest-channel' } }
 
+const RECENTLY_KEPT_SPAN_MEMORY = 20_000
+
 export class IngestProcessor {
+  private readonly recentlyKeptSpanIds = new RecentIdSet(RECENTLY_KEPT_SPAN_MEMORY)
+
   constructor(
     private readonly store: SpanStore,
     private readonly hub: LiveTransport,
@@ -64,11 +68,14 @@ export class IngestProcessor {
       if (this.sampler.keep(span)) {
         keptSpans.push(span)
         keptIds.add(span.id)
+        this.recentlyKeptSpanIds.add(span.id)
       } else {
         droppedBySampler += 1
       }
     }
-    const keptChildSpans: ChildSpan[] = childSpans.filter((child) => keptIds.has(child.parentSpanId))
+    const keptChildSpans: ChildSpan[] = childSpans.filter(
+      (child) => keptIds.has(child.parentSpanId) || this.recentlyKeptSpanIds.has(child.parentSpanId)
+    )
     const insertStart = process.hrtime.bigint()
     await this.store.insertBatch(appName, { spans: keptSpans, childSpans: keptChildSpans })
     const insertSeconds = Number(process.hrtime.bigint() - insertStart) / 1e9

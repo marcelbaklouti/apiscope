@@ -37,10 +37,11 @@ function mostCommonFramework(spans: RequestSpan[]): string {
 
 export async function buildAdvisorContext(store: SpanStore, config: ResolvedAdvisorConfig): Promise<AdvisorContext> {
   const spans = await store.recentSpans(INSIGHTS_RECENT_SPAN_WINDOW)
+  const childrenByParent = await store.childSpansByParentIds(spans.map((span) => span.id))
   const childSpans: ChildSpan[] = []
   for (const span of spans) {
-    const detail = await store.spanById(span.id)
-    if (detail !== null && detail.childSpans.length > 0) childSpans.push(...detail.childSpans)
+    const children = childrenByParent.get(span.id)
+    if (children !== undefined) for (const child of children) childSpans.push(child)
   }
   const rawStats = await store.routeStats()
   const routeStats: AdvisorRouteStats[] = rawStats.map((stats) => ({

@@ -1,7 +1,7 @@
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { IngestAuthenticator } from '../auth/ingest-auth'
 import { readRawBody, sendJson, type DynamicHandler } from '../server'
-import { exportRequestToSpans, type OtlpExportTraceServiceRequest, type OtlpResourceSpans } from './mapping'
+import { exportRequestToSpans, groupExportRequestByAppName, OtlpValidationError, validateOtlpExportRequest, type OtlpExportTraceServiceRequest } from './mapping'
 import { decodeExportRequest } from './proto'
 
 export interface OtlpHttpHandlerDeps {
@@ -10,23 +10,13 @@ export interface OtlpHttpHandlerDeps {
   ingestAuth?: IngestAuthenticator
 }
 
-function resourceServiceName(resourceSpans: OtlpResourceSpans, fallback: string): string {
-  const attribute = resourceSpans.resource.attributes.find((entry) => entry.key === 'service.name')
-  return attribute?.value.stringValue ?? fallback
+function parseExportRequest(raw: Buffer, isProtobuf: boolean): OtlpExportTraceServiceRequest {
+  if (isProtobuf) return decodeExportRequest(raw)
+  return validateOtlpExportRequest(JSON.parse(raw.toString('utf8')))
 }
 
-function groupByAppName(request: OtlpExportTraceServiceRequest, fallback: string): Map<string, OtlpExportTraceServiceRequest> {
-  const groups = new Map<string, OtlpExportTraceServiceRequest>()
-  for (const resourceSpans of request.resourceSpans) {
-    const appName = resourceServiceName(resourceSpans, fallback)
-    const existing = groups.get(appName)
-    if (existing === undefined) {
-      groups.set(appName, { resourceSpans: [resourceSpans] })
-    } else {
-      existing.resourceSpans.push(resourceSpans)
-    }
-  }
-  return groups
+function rejectionMessage(error: unknown): string {
+  return error instanceof OtlpValidationError ? `invalid otlp export request: ${error.message}` : 'invalid otlp export request'
 }
 
 export function createOtlpHttpHandler(deps: OtlpHttpHandlerDeps): DynamicHandler {
@@ -43,24 +33,26 @@ export function createOtlpHttpHandler(deps: OtlpHttpHandlerDeps): DynamicHandler
       if (identity.appName !== '') boundAppName = identity.appName
     }
     const contentType = request.headers['content-type'] ?? ''
+    const isProtobuf = contentType.includes('application/x-protobuf')
     const raw = await readRawBody(request)
     let exportRequest: OtlpExportTraceServiceRequest
     try {
-      if (contentType.includes('application/x-protobuf')) {
-        exportRequest = decodeExportRequest(raw)
-      } else {
-        exportRequest = JSON.parse(raw.toString('utf8')) as OtlpExportTraceServiceRequest
-      }
-    } catch {
-      sendJson(response, 400, { error: 'invalid otlp export request' })
+      exportRequest = parseExportRequest(raw, isProtobuf)
+    } catch (error) {
+      sendJson(response, 400, { error: rejectionMessage(error) })
       return true
     }
-    const groups = boundAppName === undefined ? groupByAppName(exportRequest, fallbackAppName) : new Map([[boundAppName, exportRequest]])
-    for (const [appName, grouped] of groups) {
-      const { spans, childSpans } = exportRequestToSpans(grouped)
-      await deps.ingest(appName, spans, childSpans)
+    try {
+      const groups = boundAppName === undefined ? groupExportRequestByAppName(exportRequest, fallbackAppName) : new Map([[boundAppName, exportRequest]])
+      for (const [appName, grouped] of groups) {
+        const { spans, childSpans } = exportRequestToSpans(grouped)
+        await deps.ingest(appName, spans, childSpans)
+      }
+    } catch {
+      if (!response.headersSent) sendJson(response, 500, { error: 'otlp ingest failed' })
+      return true
     }
-    if (contentType.includes('application/x-protobuf')) {
+    if (isProtobuf) {
       response.writeHead(200, { 'content-type': 'application/x-protobuf' })
       response.end()
     } else {
