@@ -78,20 +78,19 @@ export function FindingCard(props: FindingCardProps): ReactNode {
 
   return (
     <li className="finding" data-severity={finding.severity} data-expanded={expanded}>
-      <span className="finding-rank" aria-label={`rank ${rank}`}>
-        {rank}
-      </span>
+      <div className="finding-rank-column">
+        <span className="finding-rank" aria-label={`rank ${rank}`}>
+          {rank}
+        </span>
+        <span className="finding-severity" data-testid="finding-severity" data-severity={finding.severity}>
+          {SEVERITY_LABEL[finding.severity]}
+        </span>
+      </div>
       <div className="finding-main">
-        <p className="finding-meta">
-          <span className="finding-severity" data-testid="finding-severity" data-severity={finding.severity}>
-            {SEVERITY_LABEL[finding.severity]}
-          </span>
-          <span>{finding.category}</span>
-          {routeLabel !== null && <span className="path">{routeLabel}</span>}
-        </p>
         <h3 className="finding-title" data-testid="finding-title">
           {finding.title}
         </h3>
+        {routeLabel !== null && !finding.title.includes(routeLabel) && <p className="finding-route path">{routeLabel}</p>}
         <p className="finding-impact" data-testid="finding-impact">
           {finding.impact.humanized}
         </p>

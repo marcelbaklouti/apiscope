@@ -7,10 +7,10 @@ import type { DependencyEdge, DependencyGraph, DependencyNode } from '../lib/typ
 const ROW_HEIGHT = 32
 const COLUMN_PADDING_TOP = 12
 
-function dependencyNodeColor(kind: DependencyNode['kind']): string {
-  if (kind === 'db') return 'var(--kind-db)'
-  if (kind === 'http') return 'var(--kind-http)'
-  return 'var(--text)'
+const HTTP_EDGE_DASH = '5 3'
+
+function edgeDash(kind: DependencyNode['kind'] | undefined): string | undefined {
+  return kind === 'http' ? HTTP_EDGE_DASH : undefined
 }
 
 function edgeKey(edge: DependencyEdge): string {
@@ -94,9 +94,10 @@ export function Dependencies() {
                   data-testid="dependency-edge"
                   d={`M 0 ${y1} C 100 ${y1}, 140 ${y2}, 240 ${y2}`}
                   fill="none"
-                  stroke={toNode === undefined ? 'var(--text-3)' : dependencyNodeColor(toNode.kind)}
+                  stroke="var(--phosphor)"
+                  strokeDasharray={edgeDash(toNode?.kind)}
                   strokeWidth={isHovered ? 4 : Math.max(1, (edge.count / maxCount) * 6)}
-                  strokeOpacity={hoveredEdgeKey === null || isHovered ? 0.9 : 0.25}
+                  strokeOpacity={hoveredEdgeKey === null ? 0.6 : isHovered ? 1 : 0.18}
                   onMouseEnter={() => setHoveredEdgeKey(edgeKey(edge))}
                   onMouseLeave={() => setHoveredEdgeKey(null)}
                 />
@@ -111,8 +112,9 @@ export function Dependencies() {
                 className="dependency-node"
                 data-side="target"
                 data-lit={hoveredEdge !== null && hoveredEdge.to === node.id}
-                style={{ height: ROW_HEIGHT, color: dependencyNodeColor(node.kind) }}
+                style={{ height: ROW_HEIGHT }}
               >
+                {node.kind !== 'route' && <span className="kind dependency-kind">{node.kind}</span>}
                 {node.label}
               </div>
             ))}

@@ -41,12 +41,11 @@ interface PlottedPoint {
 
 interface Palette {
   glass: string
-  tick: string
-  label: string
-  text: string
-  text2: string
+  phosphor: string
+  phosphorSecondary: string
+  phosphorLabel: string
+  grid: string
   glow: number
-  status: Record<StatusClass, string>
 }
 
 function readPalette(): Palette {
@@ -54,17 +53,11 @@ function readPalette(): Palette {
   const read = (name: string) => styles.getPropertyValue(name).trim()
   return {
     glass: read('--glass'),
-    tick: read('--glass-tick'),
-    label: read('--glass-label'),
-    text: read('--text'),
-    text2: read('--text-2'),
-    glow: Number.parseFloat(read('--glow-strength')) || 0,
-    status: {
-      '2xx': read('--status-2xx'),
-      '3xx': read('--status-3xx'),
-      '4xx': read('--status-4xx'),
-      '5xx': read('--status-5xx')
-    }
+    phosphor: read('--phosphor'),
+    phosphorSecondary: read('--phosphor-2'),
+    phosphorLabel: read('--phosphor-3'),
+    grid: read('--phosphor-grid'),
+    glow: Number.parseFloat(read('--glow-strength')) || 0
   }
 }
 
@@ -155,12 +148,12 @@ function drawTailTrace(
     buckets[Math.min(bucketCount - 1, Math.floor(age / TRACE_BUCKET_MS))]?.push(span.timing.duration)
   }
   context.save()
-  context.strokeStyle = palette.text2
+  context.strokeStyle = palette.phosphorSecondary
   context.lineWidth = 1.25
   context.lineJoin = 'round'
-  context.globalAlpha = 0.7
+  context.globalAlpha = 0.9
   if (palette.glow > 0) {
-    context.shadowColor = palette.text2
+    context.shadowColor = palette.phosphor
     context.shadowBlur = 6 * palette.glow
   }
   context.beginPath()
@@ -212,7 +205,7 @@ function render(
   const plotBottom = geometry.height - geometry.bottom
 
   context.lineWidth = 1
-  context.strokeStyle = palette.tick
+  context.strokeStyle = palette.grid
   context.textBaseline = 'middle'
   setLabelFont(context, 500, 11)
   for (const decade of DECADES) {
@@ -222,7 +215,7 @@ function render(
     context.lineTo(geometry.left, y)
     context.stroke()
     if (geometry.labeledDecades.includes(decade)) {
-      context.fillStyle = palette.label
+      context.fillStyle = palette.phosphorLabel
       context.textAlign = 'right'
       context.fillText(decadeLabel(decade), geometry.left - 10, y)
     }
@@ -241,7 +234,7 @@ function render(
     context.lineTo(x, plotBottom + 6)
     context.stroke()
     if (geometry.showTimeLabels && secondsAgo % labelStepSeconds === 0) {
-      context.fillStyle = palette.label
+      context.fillStyle = palette.phosphorLabel
       context.textAlign = 'center'
       context.fillText(secondsAgo === 0 ? 'now' : `${secondsAgo} s ago`, x, plotBottom + 17)
     }
@@ -268,8 +261,9 @@ function render(
       hasFreshPoints = true
       fresh.push({ point, freshness, kind })
     }
-    context.globalAlpha = 0.4 + 0.45 * (1 - age / SCOPE_WINDOW_MS)
-    drawMark(context, x, y, kind, palette.status[kind])
+    const recency = 1 - age / SCOPE_WINDOW_MS
+    context.globalAlpha = kind === '5xx' || kind === '4xx' ? 0.7 + 0.3 * recency : 0.28 + 0.42 * recency
+    drawMark(context, x, y, kind, palette.phosphor)
   }
   context.globalAlpha = 1
 
@@ -278,7 +272,7 @@ function render(
   if (fresh.length > 0) {
     context.globalCompositeOperation = palette.glow > 0 ? 'lighter' : 'source-over'
     for (const { point, freshness, kind } of fresh) {
-      const color = palette.status[kind]
+      const color = palette.phosphor
       if (palette.glow > 0) {
         const radius = 4 + 10 * freshness
         const halo = context.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius)
@@ -299,7 +293,7 @@ function render(
 
   const selected = selectedSpanId === null ? undefined : points.find((point) => point.span.id === selectedSpanId)
   if (selected !== undefined) {
-    context.strokeStyle = palette.text
+    context.strokeStyle = palette.phosphor
     context.lineWidth = 1.5
     context.beginPath()
     context.arc(selected.x, selected.y, 7.5, 0, Math.PI * 2)
@@ -318,8 +312,8 @@ function render(
   const p50 = quantile(durations, 0.5)
   const p95 = quantile(durations, 0.95)
   const cursorsCollide = p50 !== null && p95 !== null && Math.abs(durationToY(p95, geometry) - durationToY(p50, geometry)) < 15
-  drawCursor(context, 'p50', p50, geometry, width, palette.label, cursorsCollide ? 8 : 0)
-  drawCursor(context, 'p95', p95, geometry, width, palette.text2, cursorsCollide ? -8 : 0)
+  drawCursor(context, 'p50', p50, geometry, width, palette.phosphorLabel, cursorsCollide ? 8 : 0)
+  drawCursor(context, 'p95', p95, geometry, width, palette.phosphorSecondary, cursorsCollide ? -8 : 0)
 
   return { points, hasFreshPoints }
 }

@@ -299,7 +299,7 @@ function ReplayPanel({ span }: { span: Span }) {
             <span className="figure" data-status={statusClass(result.statusCode)}>
               {result.statusCode}
             </span>
-            {result.statusCode !== span.statusCode && <span data-tone="warn"> (was {span.statusCode})</span>} in{' '}
+            {result.statusCode !== span.statusCode && <>{' '}(<span data-tone="warn">was {span.statusCode}</span>)</>} in{' '}
             <span className="figure">{formatMilliseconds(result.durationMs)}</span>,{' '}
             <span className="figure">{formatMilliseconds(Math.abs(durationDelta))}</span> {durationDelta >= 0 ? 'slower' : 'faster'} than the captured request.
           </p>

@@ -97,7 +97,7 @@ function SourceLine({ connected }: { connected: boolean }): ReactNode {
   return (
     <p className="source-line" data-testid="connection" data-connected={connected} role="status">
       {message}
-      {connected && droppedTotal > 0 && <span data-tone="warn">, {droppedTotal.toLocaleString()} events dropped</span>}
+      {connected && droppedTotal > 0 && <>, <span data-tone="warn">{droppedTotal.toLocaleString()} events dropped</span></>}
     </p>
   )
 }
@@ -148,19 +148,19 @@ function MarkKey(): ReactNode {
     <p className="mark-key">
       <span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <circle cx="5" cy="5" r="3" fill="var(--status-2xx)" />
+          <circle cx="5" cy="5" r="3" fill="currentColor" />
         </svg>
         ok
       </span>
       <span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <circle cx="5" cy="5" r="3.2" fill="none" stroke="var(--status-4xx)" strokeWidth="1.6" />
+          <circle cx="5" cy="5" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
         </svg>
         client error
       </span>
       <span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M5 1 9 5 5 9 1 5Z" fill="var(--status-5xx)" />
+          <path d="M5 1 9 5 5 9 1 5Z" fill="currentColor" />
         </svg>
         server error
       </span>

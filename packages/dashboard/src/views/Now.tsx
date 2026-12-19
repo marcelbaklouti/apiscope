@@ -204,7 +204,7 @@ function AppsList(): ReactNode {
               <span className="ledger-primary">{app.name}</span>
               <span className="ledger-secondary">
                 {app.framework ?? 'unknown framework'} on {app.runtime ?? 'unknown runtime'}, {app.connected ? 'sending' : 'quiet'}
-                {app.droppedCount > 0 && <span data-tone="warn">, lost {app.droppedCount} events</span>}
+                {app.droppedCount > 0 && <>, <span data-tone="warn">lost {app.droppedCount} events</span></>}
               </span>
             </li>
           ))}
