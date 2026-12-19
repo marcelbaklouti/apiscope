@@ -1,6 +1,6 @@
 {
   "name": "@apiscope/next",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "description": "Next.js adapter for apiscope",
   "repository": {
