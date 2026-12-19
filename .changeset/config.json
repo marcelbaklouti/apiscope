@@ -3,9 +3,16 @@
   "changelog": "@changesets/cli/changelog",
   "commit": false,
   "fixed": [],
-  "linked": [["@apiscope/*"]],
+  "linked": [
+    [
+      "@apiscope/*",
+      "apiscope"
+    ]
+  ],
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
-  "ignore": ["apiscope-next-fixture"]
+  "ignore": [
+    "apiscope-next-fixture"
+  ]
 }
