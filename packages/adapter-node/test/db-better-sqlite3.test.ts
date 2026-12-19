@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let collector: Collector | undefined
 let runtime: AdapterRuntime | undefined
@@ -24,6 +25,7 @@ describe('better-sqlite3 instrumentation', () => {
     })
     runtime = new AdapterRuntime({ appName: 'sqlite-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'sqlite-app')
 
     const db = new Database(':memory:')
     db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)')

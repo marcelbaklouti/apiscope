@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { MongoDBContainer, type StartedMongoDBContainer } from '@testcontainers/mongodb'
 import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let container: StartedMongoDBContainer
 const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
@@ -41,6 +42,7 @@ describe.skipIf(skipContainers)('mongodb instrumentation', () => {
     })
     runtime = new AdapterRuntime({ appName: 'mongo-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'mongo-app')
 
     const context = runtime.newIds()
     await runtime.runWithSpan(context, async () => {

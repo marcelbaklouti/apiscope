@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
 import { getPrismaSpanProcessor } from '../src/db/prisma'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let collector: Collector | undefined
 let runtime: AdapterRuntime | undefined
@@ -32,6 +33,7 @@ describe('prisma opentelemetry bridge', () => {
     })
     runtime = new AdapterRuntime({ appName: 'prisma-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'prisma-app')
 
     const processor = getPrismaSpanProcessor()
     expect(processor).not.toBeNull()
@@ -84,6 +86,7 @@ describe('prisma opentelemetry bridge', () => {
     })
     runtime = new AdapterRuntime({ appName: 'prisma-nostmt-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'prisma-nostmt-app')
 
     const processor = getPrismaSpanProcessor()!
     const context = runtime.newIds()

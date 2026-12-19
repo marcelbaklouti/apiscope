@@ -1,6 +1,7 @@
 import { AdapterRuntime, CollectorTransport } from '../src/index'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCollector, type Collector } from '@apiscope/collector'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let collectorA: Collector
 let collectorB: Collector
@@ -28,6 +29,7 @@ describe('otlp export/receiver interop', () => {
     })
     runtime = new AdapterRuntime({ appName: 'roundtrip-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(addressB.port, 'roundtrip-app')
     runtime.recordSpan({
       id: 'aaaaaaaaaaaaaaaa',
       traceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',

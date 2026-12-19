@@ -3,6 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { createServer, type Server } from 'node:http'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
 import { createCollector, type Collector } from '@apiscope/collector'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let container: StartedPostgreSqlContainer
 const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
@@ -32,6 +33,7 @@ describe.skipIf(skipContainers)('pg instrumentation', () => {
     })
     const runtime = new AdapterRuntime({ appName: 'pg-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'pg-app')
 
     app = createServer((request, response) => {
       const context = runtime.newIds()

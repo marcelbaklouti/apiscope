@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { MySqlContainer, type StartedMySqlContainer } from '@testcontainers/mysql'
 import { createCollector, type Collector } from '@apiscope/collector'
 import { AdapterRuntime, CollectorTransport, instrumentDatabases } from '../src/index'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let container: StartedMySqlContainer
 const skipContainers = process.env.APISCOPE_SKIP_CONTAINERS === 'true'
@@ -39,6 +40,7 @@ describe.skipIf(skipContainers)('mysql2 instrumentation', () => {
     })
     runtime = new AdapterRuntime({ appName: 'mysql-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'mysql-app')
 
     const context = runtime.newIds()
     await runtime.runWithSpan(context, async () => {
@@ -85,6 +87,7 @@ describe.skipIf(skipContainers)('mysql2 instrumentation', () => {
     })
     runtime = new AdapterRuntime({ appName: 'mysql-callback-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(collectorPort, 'mysql-callback-app')
 
     const context = runtime.newIds()
     await runtime.runWithSpan(context, async () => {

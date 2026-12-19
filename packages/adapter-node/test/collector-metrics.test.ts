@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCollector, type Collector } from '@apiscope/collector'
 import { CollectorTransport, AdapterRuntime } from '../src/index'
+import { waitForAdapterConnection } from './adapter-connection'
 
 let collector: Collector
 let target: Server | undefined
@@ -21,6 +22,7 @@ describe('metrics endpoint', () => {
     })
     const runtime = new AdapterRuntime({ appName: 'metrics-app', framework: 'express', transport })
     runtime.start()
+    await waitForAdapterConnection(port, 'metrics-app')
     runtime.recordSpan({
       id: 's1',
       traceId: 't',
