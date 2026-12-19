@@ -44,6 +44,16 @@ afterEach(async () => {
   await activeCollector?.close()
 })
 
+async function waitForAdapterConnection(collectorPort: number, appName: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const apps = (await (await fetch(`http://127.0.0.1:${collectorPort}/api/apps`)).json()) as Array<{ name: string; connected: boolean }>
+      expect(apps.some((app) => app.name === appName && app.connected)).toBe(true)
+    },
+    { timeout: 10000 }
+  )
+}
+
 async function startStack(): Promise<{ baseUrl: string; store: Collector['store'] }> {
   const created = createCollector({ dbPath: ':memory:', port: 0 })
   collector = created
@@ -64,6 +74,7 @@ async function startStack(): Promise<{ baseUrl: string; store: Collector['store'
   const instance = await NestFactory.create(AppModule, { logger: false })
   app = instance
   await instance.listen(0)
+  await waitForAdapterConnection(collectorAddress.port, 'nest-demo')
   return { baseUrl: await instance.getUrl(), store: created.store }
 }
 

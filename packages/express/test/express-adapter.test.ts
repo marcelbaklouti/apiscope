@@ -15,6 +15,16 @@ afterEach(async () => {
   await collector.close()
 })
 
+async function waitForAdapterConnection(collectorPort: number, appName: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const apps = (await (await fetch(`http://127.0.0.1:${collectorPort}/api/apps`)).json()) as Array<{ name: string; connected: boolean }>
+      expect(apps.some((app) => app.name === appName && app.connected)).toBe(true)
+    },
+    { timeout: 10000 }
+  )
+}
+
 async function startStack(capture: 'none' | 'headers' | 'full' = 'full') {
   collector = createCollector({ dbPath: ':memory:', port: 0 })
   const collectorAddress = await collector.listen()
@@ -44,6 +54,7 @@ async function startStack(capture: 'none' | 'headers' | 'full' = 'full') {
   await new Promise<void>((resolve) => appServer.listen(0, '127.0.0.1', resolve))
   const address = appServer.address()
   if (address === null || typeof address === 'string') throw new Error('no address')
+  await waitForAdapterConnection(collectorAddress.port, 'express-demo')
   return { app, baseUrl: `http://127.0.0.1:${address.port}` }
 }
 

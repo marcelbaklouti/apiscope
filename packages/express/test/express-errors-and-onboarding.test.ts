@@ -35,6 +35,16 @@ async function listen(app: express.Express): Promise<string> {
   return `http://127.0.0.1:${address.port}`
 }
 
+async function waitForAdapterConnection(collectorPort: number, appName: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const apps = (await (await fetch(`http://127.0.0.1:${collectorPort}/api/apps`)).json()) as Array<{ name: string; connected: boolean }>
+      expect(apps.some((app) => app.name === appName && app.connected)).toBe(true)
+    },
+    { timeout: 10000 }
+  )
+}
+
 async function startCollector(): Promise<{ port: number; store: Collector['store'] }> {
   const created = createCollector({ dbPath: ':memory:', port: 0 })
   collector = created
@@ -69,6 +79,7 @@ async function stackWithCollector(customErrorHandler?: ErrorRequestHandler) {
   })
   runtime = new AdapterRuntime({ appName: 'express-demo', framework: 'express', transport })
   const baseUrl = await listen(buildApp(runtime, customErrorHandler))
+  await waitForAdapterConnection(started.port, 'express-demo')
   return { baseUrl, store: started.store }
 }
 

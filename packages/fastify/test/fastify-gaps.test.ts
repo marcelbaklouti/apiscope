@@ -24,6 +24,16 @@ afterEach(async () => {
   await activeCollector?.close()
 })
 
+async function waitForAdapterConnection(collectorPort: number, appName: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const apps = (await (await fetch(`http://127.0.0.1:${collectorPort}/api/apps`)).json()) as Array<{ name: string; connected: boolean }>
+      expect(apps.some((app) => app.name === appName && app.connected)).toBe(true)
+    },
+    { timeout: 10000 }
+  )
+}
+
 async function startStack(): Promise<{ baseUrl: string; store: Collector['store'] }> {
   const created = createCollector({ dbPath: ':memory:', port: 0 })
   collector = created
@@ -44,6 +54,7 @@ async function startStack(): Promise<{ baseUrl: string; store: Collector['store'
     throw Object.assign(new Error('item not found'), { statusCode: 404 })
   })
   const baseUrl = await instance.listen({ port: 0, host: '127.0.0.1' })
+  await waitForAdapterConnection(collectorAddress.port, 'fastify-demo')
   return { baseUrl, store: created.store }
 }
 
