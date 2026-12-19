@@ -67,6 +67,7 @@ const N_PLUS_ONE_RECENT_SPAN_WINDOW = 200
 const DEPENDENCY_GRAPH_RECENT_SPAN_WINDOW = 200
 const SCENARIO_RECENT_SPAN_LIMIT = 1000
 const INSIGHTS_CACHE_MAX_AGE_MS = 30_000
+const HTTP_SHUTDOWN_GRACE_MS = 3000
 const SCENARIO_DEFAULT_WINDOW_MS = 5 * 60 * 1000
 const LOAD_RUN_BODY_LIMIT_BYTES = 1024 * 1024
 const REPLAY_BODY_LIMIT_BYTES = 8 * 1024
@@ -460,7 +461,7 @@ export function createCollector(options: CollectorOptions): Collector {
     guard: requestGuard,
     ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes })
   })
-  attachWebSockets(server, processor, hub, ingestAuth, metrics, profileChannel, dashboardAuth, {
+  const webSockets = attachWebSockets(server, processor, hub, ingestAuth, metrics, profileChannel, dashboardAuth, {
     guard: requestGuard,
     maxPayloadBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   })
@@ -504,8 +505,12 @@ export function createCollector(options: CollectorOptions): Collector {
     close() {
       appRegistry.close()
       unsubscribeDataVersion()
+      webSockets.closeAllSockets()
+      const forceCloseTimer = setTimeout(() => server.closeAllConnections(), HTTP_SHUTDOWN_GRACE_MS)
+      forceCloseTimer.unref()
       return new Promise((resolve, reject) => {
         server.close((error) => {
+          clearTimeout(forceCloseTimer)
           void Promise.resolve(otlpGrpcServer === null ? undefined : otlpGrpcServer.stop())
             .then(() => store.close())
             .then(() => {

@@ -23,6 +23,8 @@ import { alreadyInstrumented, detectFramework, installCommand, openBrowser, shou
 import { resolveSecret } from './secrets'
 import { resolveStorage } from './storage'
 
+const SHUTDOWN_DEADLINE_MS = 5000
+
 export type CliInvocation =
   | { command: 'dev'; configPath: string | null; open: boolean }
   | { command: 'serve'; configPath: string | null }
@@ -309,7 +311,11 @@ async function startCollectorServer(configPath: string | null, options: StartCol
   } else {
     console.log(`apiscope collector serving on ${address.host}:${address.port}`)
   }
+  let stopping = false
   const stop = async () => {
+    if (stopping) process.exit(1)
+    stopping = true
+    setTimeout(() => process.exit(1), SHUTDOWN_DEADLINE_MS).unref()
     await collector.close()
     process.exit(0)
   }

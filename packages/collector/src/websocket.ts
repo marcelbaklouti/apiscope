@@ -42,6 +42,13 @@ function parseUpgradeUrl(rawUrl: string | undefined): URL | null {
   }
 }
 
+const GOING_AWAY_CLOSE_CODE = 1001
+const SOCKET_CLOSE_GRACE_MS = 500
+
+export interface WebSocketShutdown {
+  closeAllSockets(): void
+}
+
 export function attachWebSockets(
   server: Server,
   processor: IngestProcessor,
@@ -51,7 +58,7 @@ export function attachWebSockets(
   profileChannel?: ProfileChannelRegistry,
   dashboardAuth?: DashboardAuthenticator,
   options: WebSocketOptions = {}
-): void {
+): WebSocketShutdown {
   const maxPayload = options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES
   const ingestServer = new WebSocketServer({ noServer: true, maxPayload })
   const liveServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
@@ -164,4 +171,13 @@ export function attachWebSockets(
     ingestServer.close()
     liveServer.close()
   })
+
+  return {
+    closeAllSockets() {
+      for (const socket of [...ingestServer.clients, ...liveServer.clients]) {
+        socket.close(GOING_AWAY_CLOSE_CODE, 'collector shutting down')
+        setTimeout(() => socket.terminate(), SOCKET_CLOSE_GRACE_MS).unref()
+      }
+    }
+  }
 }
