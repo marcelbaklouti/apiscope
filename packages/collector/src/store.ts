@@ -288,7 +288,7 @@ class SqliteStatements {
     )
     this.spanById = db.prepare(`SELECT * FROM spans WHERE id = ?`)
     this.childSpansOfParent = db.prepare(`SELECT * FROM child_spans WHERE parent_span_id = ? ORDER BY start_time ASC`)
-    this.recentSpans = db.prepare(`SELECT * FROM spans ORDER BY rowid DESC LIMIT ?`)
+    this.recentSpans = db.prepare(`SELECT * FROM spans ORDER BY start_time DESC, rowid DESC LIMIT ?`)
     this.spansByLoadRun = db.prepare(`SELECT * FROM spans WHERE load_run_id = ? ORDER BY rowid DESC LIMIT ?`)
     this.routeGroups = db.prepare(
       `SELECT route_pattern, method, COUNT(*) AS count, SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END) AS errorCount
