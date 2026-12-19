@@ -1,6 +1,6 @@
 {
   "name": "@apiscope/collector",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "Local collector daemon with SQLite store and live streaming",
   "repository": {
