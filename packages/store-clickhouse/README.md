@@ -36,13 +36,13 @@ export default defineConfig({
 npx apiscope serve
 ```
 
-Values written as `env:NAME` are read from the environment and `file:/path` from a file, so secrets stay out of the config. The tables are created on first start.
+Values written as `env:NAME` are read from the environment and `file:/path` from a file, so secrets stay out of the config. The tables are created on first start and upgraded by newer versions, so the database user needs `CREATE` and `ALTER` rights.
 
 ## How it stores data
 
-- `MergeTree` tables with a `TTL`, so old data expires after `retentionDays`.
+- `MergeTree` tables with a `TTL`, so data expires `retentionDays` after it arrived.
 - Newest-first queries read a recent time window first, skip indexes and a projection serve route statistics.
-- Measured with 100 million stored requests and 300 million child spans: dashboard queries in 20 to 70 ms. Details in the [performance report](https://github.com/marcelbaklouti/apiscope/blob/main/docs/analysis/performance.md).
+- Measured in 0.2.0 with 100 million stored requests and 300 million child spans: dashboard queries in 20 to 70 ms. Details in the [performance report](https://github.com/marcelbaklouti/apiscope/blob/main/docs/analysis/performance.md).
 
 It passes the same conformance suite as the SQLite store, so every dashboard view, insight and CI feature works the same.
 

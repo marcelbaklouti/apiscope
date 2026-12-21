@@ -2,6 +2,8 @@
 
 This report compares apiscope 0.1.x (commit `3f49d7a`) with 0.2.0. All numbers come from the benchmarks in this repository. You can rerun them yourself; the commands are at the end.
 
+The measurements were made for 0.2.0 and have not been repeated in full since. Two things changed in 0.2.2: storing a span in SQLite costs about 10 % more CPU time because of added safety checks, and the newest 200 spans from ClickHouse take about twice as long as in 0.2.1 (200 ms instead of 100 ms on 10 million spans, on a slower test setup than the one below). Route statistics are computed per app.
+
 ## Summary
 
 | What | 0.1.x | 0.2.0 | Change |
@@ -19,7 +21,7 @@ This report compares apiscope 0.1.x (commit `3f49d7a`) with 0.2.0. All numbers c
 
 ¹ These endpoints are new in 0.2.0. The "before" number was measured on the first working version, before the optimizations below.
 
-The dashboard's Insights view polls every 4 seconds. In 0.1.x that cost about 9 % of one CPU core for as long as the view was open, even with no traffic. In 0.2.0 it costs close to nothing until new requests come in, and about 1 % while traffic is flowing.
+The dashboard's Now area polls (called Insights in 0.1.x) every 4 seconds. In 0.1.x that cost about 9 % of one CPU core for as long as the view was open, even with no traffic. In 0.2.0 it costs close to nothing until new requests come in, and about 1 % while traffic is flowing.
 
 We did not reach a 100x speed-up everywhere, and this report does not claim one. Ingest was already limited by SQLite's own write cost, so the gains there are small. The largest gains are in the read paths the dashboard calls repeatedly, and in the ClickHouse store at large data volumes (next section), where most dashboard calls became 100x to 200x faster.
 
@@ -65,7 +67,7 @@ What changed in the ClickHouse store:
   ALTER TABLE apiscope.spans MATERIALIZE INDEX idx_spans_start_time;
   ALTER TABLE apiscope.spans MATERIALIZE INDEX idx_spans_id;
   ALTER TABLE apiscope.spans MATERIALIZE INDEX idx_spans_actual_path;
-  ALTER TABLE apiscope.spans MATERIALIZE PROJECTION route_stats;
+  ALTER TABLE apiscope.spans MATERIALIZE PROJECTION route_stats_by_app;
   ```
 
   For 100 million spans this took about 15 seconds in total.
@@ -106,8 +108,8 @@ Route statistics grow with the number of stored spans in SQLite. For more than a
 
 ### Better SQLite indexes
 
-- Route percentiles (p50/p95/p99) now read from one index, `(route_pattern, method, duration, status_code)`. Before, SQLite had to read every row of the table to count errors.
-- Child spans are indexed by `(parent_span_id, start_time)`, so they come back already sorted.
+- Route percentiles (p50/p95/p99) now read from one index, `(app_name, route_pattern, method, duration, status_code)`. Before, SQLite had to read every row of the table to count errors.
+- Child spans are indexed by `(parent_span_id, app_name, start_time)`, so they come back already sorted.
 - Error filters (`status=5xx`, `errors=true`) use a partial index that only contains failed requests. It costs nothing for successful requests.
 - Two indexes that no query used anymore were removed. Existing databases are migrated automatically on startup.
 
@@ -169,7 +171,6 @@ Environment variables for the collector benchmark:
 | `BENCH_PATHS` | all | Comma-separated list of endpoints to measure |
 | `BENCH_STORAGE` | `file` | Set to `memory` for an in-memory SQLite database |
 | `BENCH_PROFILE_DIR` | unset | Write a CPU profile of the collector process to this folder |
-
 | `BENCH_CLICKHOUSE_URL` | unset | Use a ClickHouse server instead of SQLite, for example `http://127.0.0.1:8123` |
 | `BENCH_CLICKHOUSE_DATABASE` | `apiscope_bench` | ClickHouse database to use |
 | `BENCH_EXTERNAL_CPU_STAT` | unset | Path to the database container's cgroup `cpu.stat`, to also report database CPU |

@@ -22,6 +22,18 @@ Every package uses Vitest. Adapter packages contain end-to-end tests against a r
 
     pnpm --filter @apiscope/<name> test
 
+Packages use each other's build output, so run `pnpm build` after changing a package another one depends on. Tests that need Docker are skipped with `APISCOPE_SKIP_CONTAINERS=true`. The Helm chart tests run when `helm` is installed.
+
 ## Releases
 
-Merging the Changesets version PR publishes to npm automatically.
+1. Changes with a changeset land on `main`. The release workflow then updates the branch `changeset-release/main` with the new versions and changelogs.
+2. Open a pull request from that branch. The workflow is not allowed to open it itself.
+3. A maintainer with npm access checks the branch out and publishes:
+
+       pnpm install --frozen-lockfile
+       pnpm release
+       git push origin --tags
+
+4. Merge the pull request.
+
+Release notes live in `docs/releases/<version>.md` and are written for users: what changed, who is affected, what to do.

@@ -1,5 +1,7 @@
 # apiscope Dashboard Advisor & UI Redesign — Design Specification
 
+> **Historical document.** This describes the first dashboard redesign of July 2026 and is kept as a record. The dashboard was redesigned again in 0.2.0, so the views, fonts, colours, file paths and build tools named here no longer match the code. For the current state see the dashboard section in [CLAUDE.md](../../../CLAUDE.md) and the [0.2.0 release notes](../../releases/0.2.0.md).
+
 Date: 2026-07-06
 Status: Approved section-by-section in brainstorming; pending spec review.
 

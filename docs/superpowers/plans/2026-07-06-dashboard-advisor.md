@@ -1,5 +1,7 @@
 # apiscope Dashboard Advisor & UI Redesign Implementation Plan
 
+> **Historical document.** This describes the first dashboard redesign of July 2026 and is kept as a record. The dashboard was redesigned again in 0.2.0, so the views, fonts, colours, file paths and build tools named here no longer match the code. For the current state see the dashboard section in [CLAUDE.md](../../../CLAUDE.md) and the [0.2.0 release notes](../../releases/0.2.0.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add an active advisor to apiscope — a new `@apiscope/advisor` package of pure-function rules that analyzes already-captured spans, child spans, route stats, and app metadata to emit framework-aware, paste-ready findings; expose them at collector `GET /api/insights`; surface them in a new dashboard **Insights hub** landing view; and make the whole dashboard mobile-first responsive and more visually alive while keeping the instrument aesthetic.

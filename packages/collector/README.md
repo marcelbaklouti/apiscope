@@ -16,6 +16,7 @@ Part of [apiscope](https://github.com/marcelbaklouti/apiscope), a free, local to
 | Ingest auth | none, loopback only | per-app tokens, optional mutual TLS |
 | Dashboard auth | none, loopback only | password, OIDC or a trusted proxy header |
 | Live updates | in-process | Valkey pub/sub, for several replicas |
+| Shared state (login limits, sessions, load-run lock) | in-process | Valkey |
 | Sampling | keep everything | tail sampling that always keeps errors and slow requests |
 
 It also accepts and exports OTLP (HTTP and gRPC), serves the dashboard as static files, computes insights with [`@apiscope/advisor`](https://www.npmjs.com/package/@apiscope/advisor) and runs load tests in worker threads with [`@apiscope/load`](https://www.npmjs.com/package/@apiscope/load).
@@ -39,7 +40,8 @@ Use `dbPath: ':memory:'` and `port: 0` in tests. `close()` disconnects adapters 
 
 - Binds to `127.0.0.1` and checks `Host` and `Origin`, so other websites can't read data or start load tests.
 - Load tests only target localhost unless hosts are listed in `load.allowRemoteHosts`; rate, concurrency, duration and target counts are capped.
-- Request bodies above `maxBodyBytes` (8 MB) are refused.
+- Request bodies above `maxBodyBytes` (8 MB) are refused, and every field, list and nesting depth in received data has a limit.
+- Data is kept per app: an app can't overwrite another app's requests, and figures and insights are computed for each app.
 
 ## Store conformance suite
 

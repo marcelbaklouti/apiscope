@@ -13,6 +13,7 @@ Part of [apiscope](https://github.com/marcelbaklouti/apiscope), a free, local to
 - **Out of process.** Requests are sent from worker threads over real HTTP, never from inside the app under test, so the load generator does not slow the app down.
 - **No coordinated omission.** In the open model (fixed requests per second), latency is measured from the moment a request *should* have been sent. A slow response can't hide the requests queued behind it.
 - **Errors are errors.** A response counts as an error when the connection fails or its status is not expected. Without `expectStatus`, any `2xx` or `3xx` is expected, so a `401` or `500` fails a budget instead of looking fast.
+- **No hidden overload.** At most 1,024 requests per worker wait for an answer. Requests that could not be sent are counted in `droppedRequests`, and any budget fails when there are some.
 - **Localhost only** unless you list other hosts in `allowRemoteHosts`.
 
 ## Run a scenario

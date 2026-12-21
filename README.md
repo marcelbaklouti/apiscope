@@ -175,7 +175,7 @@ Below the scope are five areas, each on a number key:
 
 ### Requests: one request, everything inside it
 
-Click a request to see its queries and outbound calls on a timeline. Repeated queries are flagged as N+1. Use **replay** to send the same request again, or copy it as cURL or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
+Click a request to see its queries and outbound calls on a timeline. Repeated queries are flagged as N+1. Use **replay** to send the same request again, or copy it as cURL (for bash, zsh or PowerShell) or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
 
 ![A request with an N+1 query: 12 identical SELECT statements inside one request, drawn as a waterfall](docs/screenshots/inspector-n-plus-one.png)
 
@@ -293,8 +293,9 @@ apiscope mcp --http     # streamable HTTP
 ## Safe by default
 
 - Binds to `127.0.0.1`. Requests from other websites are refused (Host and Origin checks), so a page you visit can't read your data or start a load test.
-- `authorization`, `cookie`, `set-cookie`, API-key headers and secret query parameters (`token`, `api_key`, `password` and others) are redacted before anything is stored. Bodies are capped at 64 KB.
+- `authorization`, `cookie`, `set-cookie` and every header or query parameter whose name looks like a credential (`token`, `api_key`, `client_secret`, `password` and others) are redacted before anything is stored. Bodies are capped at 64 KB.
 - Load tests only target localhost unless you list other hosts in `collector.load.allowRemoteHosts`.
+- Adapters never send an ingest token to another machine over an unencrypted connection.
 - Adapters turn themselves off when `NODE_ENV=production`. Set `enabled: true` or `APISCOPE_ENABLED=true` to keep them on.
 
 Details are in the [security audit](docs/analysis/security-audit.md).
@@ -316,7 +317,7 @@ flowchart LR
     users["Your team"] -- "OIDC / password" --> lb
 ```
 
-Docker Compose and a Helm chart are in [`deploy/`](deploy/). Measured performance with 100 million stored requests is in [docs/analysis/performance.md](docs/analysis/performance.md).
+Docker Compose (with HTTPS through Caddy) and a Helm chart are in [`deploy/`](deploy/). Both use a collector image that you build from this repository. Measured performance with 100 million stored requests is in [docs/analysis/performance.md](docs/analysis/performance.md).
 
 ## Configuration reference
 
@@ -331,6 +332,21 @@ Docker Compose and a Helm chart are in [`deploy/`](deploy/). Measured performanc
 | Adapter `enabled` | on, off in production | Turn an adapter on or off explicitly |
 | `APISCOPE_COLLECTOR_URL` | `ws://127.0.0.1:4620` | Where adapters send data |
 | `APISCOPE_ENABLED` / `APISCOPE_DISABLED` | unset | Turn adapters on or off without code changes |
+| `APISCOPE_INGEST_TOKEN` | unset | Token adapters send to a collector that requires one |
+
+For a shared collector (`apiscope serve`):
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `production.ingestAuth` | none | Per-app tokens for adapters and OpenTelemetry |
+| `production.dashboardAuth` | none | Password, OIDC or proxy login |
+| `production.trustedProxies` | none | Addresses of your ingress or reverse proxy, needed for login limits per visitor |
+| `production.metricsToken` | none | Token for Prometheus to read `/metrics` when the dashboard has a login |
+| `production.tls` | none | Key and certificate if the collector serves HTTPS itself |
+| `production.tlsTerminatedUpstream` | off | Says that a proxy handles HTTPS |
+| `production.liveTransport` | in memory | Valkey for several replicas, with an optional `secret` that signs live events |
+| `production.sampling` | keep all | Tail sampling |
+| `APISCOPE_MCP_TOKEN` | unset | Token for `apiscope mcp --http` |
 
 ## Packages
 
