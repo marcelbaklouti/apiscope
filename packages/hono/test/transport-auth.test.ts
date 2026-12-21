@@ -28,7 +28,7 @@ afterEach(() => {
 describe('HttpCollectorTransport ingest token', () => {
   it('sends the ingest token as a bearer authorization header on handshake and batch posts', async () => {
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app, ingestToken: 'option-token' })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app, ingestToken: 'option-token' })
     await transport.ensureHandshake([])
     await transport.sendBatch(emptyBatch)
     expect(recorded.map((request) => request.headers.get('authorization'))).toEqual(['Bearer option-token', 'Bearer option-token'])
@@ -38,7 +38,7 @@ describe('HttpCollectorTransport ingest token', () => {
   it('falls back to APISCOPE_INGEST_TOKEN from the environment', async () => {
     vi.stubEnv('APISCOPE_INGEST_TOKEN', 'env-token')
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app })
     await transport.ensureHandshake([])
     await transport.sendBatch(emptyBatch)
     expect(recorded.map((request) => request.headers.get('authorization'))).toEqual(['Bearer env-token', 'Bearer env-token'])
@@ -47,7 +47,7 @@ describe('HttpCollectorTransport ingest token', () => {
   it('prefers the explicit option over the environment variable', async () => {
     vi.stubEnv('APISCOPE_INGEST_TOKEN', 'env-token')
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app, ingestToken: 'option-token' })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app, ingestToken: 'option-token' })
     await transport.sendBatch(emptyBatch)
     expect(recorded[0]?.headers.get('authorization')).toBe('Bearer option-token')
   })
@@ -55,7 +55,7 @@ describe('HttpCollectorTransport ingest token', () => {
   it('sends no authorization header without a token', async () => {
     vi.stubEnv('APISCOPE_INGEST_TOKEN', '')
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app })
     await transport.ensureHandshake([])
     await transport.sendBatch(emptyBatch)
     expect(recorded.map((request) => request.headers.has('authorization'))).toEqual([false, false])
@@ -64,7 +64,7 @@ describe('HttpCollectorTransport ingest token', () => {
   it('works when no process global exists, as on edge runtimes', async () => {
     vi.stubGlobal('process', undefined)
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app })
     await transport.sendBatch(emptyBatch)
     expect(recorded[0]?.headers.has('authorization')).toBe(false)
   })
@@ -76,14 +76,14 @@ describe('HttpCollectorTransport ingest token', () => {
       }
     })
     const recorded = stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app, ingestToken: 'option-token' })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app, ingestToken: 'option-token' })
     await transport.sendBatch(emptyBatch)
     expect(recorded[0]?.headers.get('authorization')).toBe('Bearer option-token')
   })
 
   it('never throws when the token is not a valid header value', async () => {
     stubFetch()
-    const transport = new HttpCollectorTransport({ collectorUrl: 'http://collector.test', app, ingestToken: 'bad\ntoken' })
+    const transport = new HttpCollectorTransport({ collectorUrl: 'https://collector.test', app, ingestToken: 'bad\ntoken' })
     await expect(transport.ensureHandshake([])).resolves.toBeUndefined()
     await expect(transport.sendBatch(emptyBatch)).resolves.toBeUndefined()
   })
@@ -95,7 +95,7 @@ describe('apiscopeHono ingest token', () => {
     const honoApp = new Hono()
     const adapter = apiscopeHono(honoApp, {
       appName: 'hono-demo',
-      collectorUrl: 'http://collector.test',
+      collectorUrl: 'https://collector.test',
       mode: 'immediate',
       ingestToken: 'adapter-token'
     })

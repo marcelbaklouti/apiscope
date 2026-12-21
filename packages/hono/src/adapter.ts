@@ -2,6 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { matchedRoutes } from 'hono/route'
 import {
   SpanBuffer,
+  IDENTIFIER_MAX_LENGTH,
   buildActualPath,
   buildCapturedPayload,
   isAdapterEnabled,
@@ -28,6 +29,7 @@ export interface HonoAdapterOptions {
   additionalRedactedQueryParams?: string[]
   mode?: 'batch' | 'immediate'
   ingestToken?: string
+  allowInsecureTransport?: boolean
   enabled?: boolean
   transport?: HttpCollectorTransport
 }
@@ -91,7 +93,7 @@ function openSpanContext(headers: Headers): { traceId: string; parentSpanId?: st
     traceId: inbound === null ? newTraceId() : inbound.traceId
   }
   if (inbound !== null) result.parentSpanId = inbound.spanId
-  if (loadRun !== null) result.loadRunId = loadRun
+  if (loadRun !== null && loadRun.length <= IDENTIFIER_MAX_LENGTH) result.loadRunId = loadRun
   return result
 }
 
@@ -126,14 +128,16 @@ export function apiscopeHono(app: Hono, options: HonoAdapterOptions): HonoAdapte
     new HttpCollectorTransport({
       collectorUrl: resolveCollectorUrl(options.collectorUrl, 'http'),
       app: { name: options.appName, framework: 'hono', runtime },
-      ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken })
+      ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken }),
+      ...(options.allowInsecureTransport === undefined ? {} : { allowInsecureTransport: options.allowInsecureTransport })
     })
   const buffer = new SpanBuffer({ onFlush: (batch: SpanBatchPayload) => void transport.sendBatch(batch) })
 
   const capturePayload = (headers: Record<string, string>): CapturedPayload | undefined => {
     if (capture === 'none') return undefined
     return buildCapturedPayload(headers, undefined, {
-      additionalRedacted: options.additionalRedactedHeaders ?? []
+      additionalRedacted: options.additionalRedactedHeaders ?? [],
+      additionalRedactedQueryParams
     })
   }
 

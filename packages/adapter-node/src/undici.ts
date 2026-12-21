@@ -1,5 +1,5 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { newSpanId, redactUrlQuery, type ChildSpan } from '@apiscope/core'
+import { newSpanId, type ChildSpan } from '@apiscope/core'
 import type { AdapterRuntime, SpanContext } from './runtime'
 
 interface UndiciRequest {
@@ -49,7 +49,7 @@ export function subscribeUndici(runtime: AdapterRuntime): () => void {
       tracked.set(request, {
         context,
         childSpanId: newSpanId(),
-        url: redactUrlQuery(`${String(request.origin)}${request.path}`),
+        url: runtime.captureUrl(`${String(request.origin)}${request.path}`),
         method: request.method,
         startedAt: Date.now(),
         startedAtHighRes: performance.now(),

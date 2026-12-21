@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   SpanBuffer,
+  IDENTIFIER_MAX_LENGTH,
   buildActualPath,
   buildCapturedPayload,
+  buildCapturedUrl,
   isAdapterEnabled,
   resolveCollectorUrl,
   newSpanId,
@@ -35,6 +37,7 @@ export interface AdapterRuntimeOptions {
   additionalRedactedHeaders?: string[]
   additionalRedactedQueryParams?: string[]
   ingestToken?: string
+  allowInsecureTransport?: boolean
   enabled?: boolean
   transport?: CollectorTransport
 }
@@ -71,7 +74,8 @@ export class AdapterRuntime {
       new CollectorTransport({
         collectorUrl: resolveCollectorUrl(options.collectorUrl, 'ws'),
         app: { name: options.appName, framework: options.framework, runtime: 'node', pid: process.pid },
-        ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken })
+        ...(options.ingestToken === undefined ? {} : { ingestToken: options.ingestToken }),
+        ...(options.allowInsecureTransport === undefined ? {} : { allowInsecureTransport: options.allowInsecureTransport })
       })
     const buffer = new SpanBuffer({ onFlush: (batch) => transport.sendBatch(batch) })
     return { transport, buffer }
@@ -100,6 +104,10 @@ export class AdapterRuntime {
     return buildActualPath(rawUrl, this.additionalRedactedQueryParams)
   }
 
+  captureUrl(rawUrl: string): string {
+    return buildCapturedUrl(rawUrl, this.additionalRedactedQueryParams)
+  }
+
   newIds(): SpanContext {
     return { traceId: newTraceId(), spanId: newSpanId() }
   }
@@ -116,7 +124,7 @@ export class AdapterRuntime {
       traceId: inbound === null ? newTraceId() : inbound.traceId
     }
     if (inbound !== null) result.parentSpanId = inbound.spanId
-    if (loadRun !== undefined) result.loadRunId = loadRun
+    if (loadRun !== undefined && loadRun.length <= IDENTIFIER_MAX_LENGTH) result.loadRunId = loadRun
     return result
   }
 
@@ -139,7 +147,10 @@ export class AdapterRuntime {
   capturePayload(headers: Record<string, string>, body: string | undefined): CapturedPayload | undefined {
     if (this.capture === 'none') return undefined
     const capturedBody = this.capture === 'full' ? body : undefined
-    return buildCapturedPayload(headers, capturedBody, { additionalRedacted: this.additionalRedactedHeaders })
+    return buildCapturedPayload(headers, capturedBody, {
+      additionalRedacted: this.additionalRedactedHeaders,
+      additionalRedactedQueryParams: this.additionalRedactedQueryParams
+    })
   }
 
   async shutdown(): Promise<void> {
@@ -166,6 +177,7 @@ export function createAdapterRuntime(framework: string, options: AdapterOptions)
       additionalRedactedHeaders: options.additionalRedactedHeaders,
       additionalRedactedQueryParams: options.additionalRedactedQueryParams,
       ingestToken: options.ingestToken,
+      allowInsecureTransport: options.allowInsecureTransport,
       enabled: options.enabled
     }),
     appName: options.appName,

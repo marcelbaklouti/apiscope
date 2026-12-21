@@ -1,8 +1,11 @@
 import WebSocket from 'ws'
 import {
   PROTOCOL_VERSION,
+  allowsInsecureTransport,
   decodeWireMessage,
   encodeWireMessage,
+  insecureTransportMessage,
+  isInsecureRemoteUrl,
   type AppMetadata,
   type RouteRegistryEntry,
   type SpanBatchPayload
@@ -16,7 +19,11 @@ export interface CollectorTransportOptions {
   app: AppMetadata
   reconnectDelayMs?: number
   ingestToken?: string
+  allowInsecureTransport?: boolean
 }
+
+const MAX_PROFILE_DURATION_MS = 60_000
+let profileInProgress = false
 
 function resolveIngestToken(explicitToken: string | undefined): string | null {
   const candidate = explicitToken ?? readEnvironmentToken()
@@ -32,8 +39,18 @@ function readEnvironmentToken(): string | undefined {
 }
 
 async function handleProfileRequest(requestId: string, durationMs: number): Promise<string> {
+  if (profileInProgress) {
+    return encodeWireMessage({
+      type: 'profile-result',
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      ok: false,
+      error: 'a profile is already being captured'
+    })
+  }
+  profileInProgress = true
   try {
-    const profile = await captureCpuProfile(durationMs)
+    const profile = await captureCpuProfile(Math.min(durationMs, MAX_PROFILE_DURATION_MS))
     const flamegraph = buildFlamegraph(profile)
     const pprofBytes = cpuProfileToPprof(profile)
     return encodeWireMessage({
@@ -52,6 +69,8 @@ async function handleProfileRequest(requestId: string, durationMs: number): Prom
       ok: false,
       error: error instanceof Error ? error.message : String(error)
     })
+  } finally {
+    profileInProgress = false
   }
 }
 
@@ -63,13 +82,20 @@ export class CollectorTransport {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private readonly reconnectDelayMs: number
   private readonly ingestToken: string | null
+  private readonly refusesInsecureTransport: boolean
 
   constructor(private readonly options: CollectorTransportOptions) {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1000
     this.ingestToken = resolveIngestToken(options.ingestToken)
+    this.refusesInsecureTransport =
+      this.ingestToken !== null && isInsecureRemoteUrl(options.collectorUrl) && !allowsInsecureTransport(options.allowInsecureTransport)
   }
 
   start(): void {
+    if (this.refusesInsecureTransport) {
+      console.warn(insecureTransportMessage(this.options.collectorUrl))
+      return
+    }
     this.stopped = false
     this.connect()
   }
@@ -158,10 +184,14 @@ export class CollectorTransport {
       )
     })
     socket.on('message', (data) => {
-      const decoded = decodeWireMessage(String(data))
-      if (!decoded.ok || decoded.message.type !== 'profile-request') return
-      const { requestId, durationMs } = decoded.message
-      void handleProfileRequest(requestId, durationMs).then((payload) => this.sendRaw(payload))
+      try {
+        const decoded = decodeWireMessage(String(data))
+        if (!decoded.ok || decoded.message.type !== 'profile-request') return
+        const { requestId, durationMs } = decoded.message
+        void handleProfileRequest(requestId, durationMs)
+          .then((payload) => this.sendRaw(payload))
+          .catch(() => {})
+      } catch {}
     })
     socket.on('error', () => {})
     socket.on('close', () => {

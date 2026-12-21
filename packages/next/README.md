@@ -66,8 +66,9 @@ The dashboard opens at http://127.0.0.1:4620. Start your app and send it a reque
 | `additionalRedactedQueryParams` | `[]` | Query parameter names to redact on top of the defaults. |
 | `projectDir` | `process.cwd()` | Folder that contains `app/` or `pages/`. |
 | `ingestToken` | none | Token for a self-hosted collector that requires one. Also read from `APISCOPE_INGEST_TOKEN`. |
+| `allowInsecureTransport` | `false` | With an ingest token, the adapter sends nothing over plaintext `ws://` or `http://` to a remote host. Set this, or `APISCOPE_ALLOW_INSECURE_TRANSPORT=true`, if the network is trusted. |
 
-`authorization`, `cookie`, `set-cookie`, API-key headers and secret query parameters (`token`, `api_key`, `password` and others) are always redacted before anything leaves your process.
+Credential headers (`authorization`, `cookie`, API keys, and any name containing `token`, `secret`, `session` or similar) and secret query parameters are always redacted before anything leaves your process.
 
 ## Compatibility
 

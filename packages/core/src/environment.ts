@@ -58,6 +58,28 @@ export function toCollectorScheme(url: string, target: CollectorScheme): string 
   return `${convertedScheme}://${trimmed.slice(match[0].length)}`
 }
 
+const loopbackHostPattern = /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|\[::1\])$/i
+
+export function isInsecureRemoteUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return (parsed.protocol === 'ws:' || parsed.protocol === 'http:') && !loopbackHostPattern.test(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+export function allowsInsecureTransport(
+  explicitlyAllowed: boolean | undefined,
+  environment: EnvironmentVariables = readEnvironmentVariables()
+): boolean {
+  return explicitlyAllowed ?? isTruthy(readVariable(environment, 'APISCOPE_ALLOW_INSECURE_TRANSPORT'))
+}
+
+export function insecureTransportMessage(url: string): string {
+  return `apiscope: not sending data to ${new URL(url).host}, because the ingest token would travel unencrypted. Use a wss:// or https:// collector URL, or set APISCOPE_ALLOW_INSECURE_TRANSPORT=true if the network is trusted.`
+}
+
 export function resolveCollectorUrl(
   explicitUrl: string | undefined,
   target: CollectorScheme,

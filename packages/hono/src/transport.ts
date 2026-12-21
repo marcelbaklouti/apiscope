@@ -1,6 +1,9 @@
 import {
   PROTOCOL_VERSION,
+  allowsInsecureTransport,
   encodeWireMessage,
+  insecureTransportMessage,
+  isInsecureRemoteUrl,
   toCollectorScheme,
   type AppMetadata,
   type RouteRegistryEntry,
@@ -11,6 +14,7 @@ export interface HttpCollectorTransportOptions {
   collectorUrl: string
   app: AppMetadata
   ingestToken?: string
+  allowInsecureTransport?: boolean
 }
 
 function readEnvironmentToken(): string | undefined {
@@ -31,16 +35,20 @@ export class HttpCollectorTransport {
   private handshakeDone = false
   private pendingDropped = 0
   private ingestUrl: string
+  private readonly refusesInsecureTransport: boolean
   private readonly authorizationHeaders: Record<string, string>
 
   constructor(private readonly options: HttpCollectorTransportOptions) {
     this.ingestUrl = `${toCollectorScheme(options.collectorUrl, 'http').replace(/\/$/, '')}/ingest`
     const ingestToken = resolveIngestToken(options.ingestToken)
+    this.refusesInsecureTransport =
+      ingestToken !== null && isInsecureRemoteUrl(this.ingestUrl) && !allowsInsecureTransport(options.allowInsecureTransport)
+    if (this.refusesInsecureTransport) console.warn(insecureTransportMessage(this.ingestUrl))
     this.authorizationHeaders = ingestToken === null ? {} : { authorization: `Bearer ${ingestToken}` }
   }
 
   async ensureHandshake(routes: RouteRegistryEntry[]): Promise<void> {
-    if (this.handshakeDone) return
+    if (this.handshakeDone || this.refusesInsecureTransport) return
     try {
       const response = await fetch(this.ingestUrl, {
         method: 'POST',
@@ -57,6 +65,7 @@ export class HttpCollectorTransport {
   }
 
   async sendBatch(batch: SpanBatchPayload): Promise<void> {
+    if (this.refusesInsecureTransport) return
     const droppedCount = batch.droppedCount + this.pendingDropped
     try {
       const response = await fetch(this.ingestUrl, {
