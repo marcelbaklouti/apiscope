@@ -5,13 +5,19 @@ export const REDACTED_VALUE = '[redacted]'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: false })
 const NAME_SET_CACHE_LIMIT = 64
+const sensitiveParameterPattern = /token(?!s|iz)|secret|passw|passphrase|signature|credential|jwt|assertion|api_?key|access_?key|private_?key/
+const sensitiveHeaderPattern = /token(?!s|iz)|secret|passw|signature|credential|jwt|assertion|session|cookie|authorization|api-?key/
+const embeddedParameterPattern = /([?&#])([^=&#?\s]+)=([^&#\s>"']*)/g
 
-function createNameSetResolver(defaults: readonly string[]): (additional: readonly string[]) => ReadonlySet<string> {
+function createNameSetResolver(
+  defaults: readonly string[],
+  normalizeName: (name: string) => string
+): (additional: readonly string[]) => ReadonlySet<string> {
   const defaultSet: ReadonlySet<string> = new Set(defaults)
   const cache = new Map<string, ReadonlySet<string>>()
   return (additional) => {
     if (additional.length === 0) return defaultSet
-    const lowered = additional.map((name) => name.toLowerCase())
+    const lowered = additional.map(normalizeName)
     const cacheKey = lowered.join('\n')
     const cached = cache.get(cacheKey)
     if (cached !== undefined) return cached
@@ -22,23 +28,53 @@ function createNameSetResolver(defaults: readonly string[]): (additional: readon
   }
 }
 
-const resolveRedactedHeaderNames = createNameSetResolver(DEFAULT_REDACTED_HEADERS)
-const resolveRedactedQueryNames = createNameSetResolver(DEFAULT_REDACTED_QUERY_PARAMS)
+const resolveRedactedHeaderNames = createNameSetResolver(DEFAULT_REDACTED_HEADERS, (name) => name.toLowerCase())
+const resolveRedactedQueryNames = createNameSetResolver(DEFAULT_REDACTED_QUERY_PARAMS, normalizeParameterName)
+
+function normalizeParameterName(name: string): string {
+  return name.toLowerCase().replace(/-/g, '_')
+}
+
+function matchesSensitiveParameter(name: string, sensitiveNames: ReadonlySet<string>): boolean {
+  const normalized = normalizeParameterName(name)
+  if (sensitiveNames.has(normalized) || sensitiveParameterPattern.test(normalized)) return true
+  const innermostName = normalized.split(/[.[\]]+/).filter((part) => part !== '').at(-1)
+  return innermostName !== undefined && sensitiveNames.has(innermostName)
+}
+
+export function isSensitiveParameterName(name: string, additionalParams: string[] = []): boolean {
+  return matchesSensitiveParameter(name, resolveRedactedQueryNames(additionalParams))
+}
+
+export function isSensitiveHeaderName(name: string, additionalRedacted: string[] = []): boolean {
+  const lowered = name.toLowerCase()
+  return resolveRedactedHeaderNames(additionalRedacted).has(lowered) || sensitiveHeaderPattern.test(lowered)
+}
+
+function redactEmbeddedParameters(value: string, sensitiveNames: ReadonlySet<string>): string {
+  if (value.indexOf('?') === -1 && value.indexOf('#') === -1) return value
+  return value.replace(embeddedParameterPattern, (match, separator: string, rawName: string) =>
+    matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames) ? `${separator}${rawName}=${REDACTED_VALUE}` : match
+  )
+}
 
 export function redactHeaders(
   headers: Record<string, string>,
-  additionalRedacted: string[] = []
+  additionalRedacted: string[] = [],
+  additionalRedactedQueryParams: string[] = []
 ): { headers: Record<string, string>; redactedHeaders: string[] } {
   const redactedNames = resolveRedactedHeaderNames(additionalRedacted)
+  const redactedParameterNames = resolveRedactedQueryNames(additionalRedactedQueryParams)
   const outputHeaders: Record<string, string> = {}
   const redactedHeaders: string[] = []
   for (const [name, value] of Object.entries(headers)) {
+    if (name.startsWith(':')) continue
     const lowered = name.toLowerCase()
-    if (redactedNames.has(lowered)) {
+    if (redactedNames.has(lowered) || sensitiveHeaderPattern.test(lowered)) {
       outputHeaders[name] = REDACTED_VALUE
       redactedHeaders.push(lowered)
     } else {
-      outputHeaders[name] = value
+      outputHeaders[name] = redactEmbeddedParameters(value, redactedParameterNames)
     }
   }
   return { headers: outputHeaders, redactedHeaders }
@@ -55,9 +91,9 @@ export function capBody(body: string, limitBytes = BODY_CAPTURE_LIMIT_BYTES): { 
 export function buildCapturedPayload(
   headers: Record<string, string>,
   body: string | undefined,
-  options: { additionalRedacted?: string[]; limitBytes?: number } = {}
+  options: { additionalRedacted?: string[]; additionalRedactedQueryParams?: string[]; limitBytes?: number } = {}
 ): CapturedPayload {
-  const redacted = redactHeaders(headers, options.additionalRedacted ?? [])
+  const redacted = redactHeaders(headers, options.additionalRedacted ?? [], options.additionalRedactedQueryParams ?? [])
   if (body === undefined) {
     return { headers: redacted.headers, truncated: false, redactedHeaders: redacted.redactedHeaders }
   }
@@ -86,7 +122,7 @@ function redactParameterList(parameterList: string, sensitiveNames: ReadonlySet<
       const separatorIndex = parameter.indexOf('=')
       if (separatorIndex === -1) return parameter
       const rawName = parameter.slice(0, separatorIndex)
-      return sensitiveNames.has(decodeParameterName(rawName)) ? `${rawName}=${REDACTED_VALUE}` : parameter
+      return matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames) ? `${rawName}=${REDACTED_VALUE}` : parameter
     })
     .join('&')
 }

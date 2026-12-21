@@ -1,4 +1,14 @@
-import { FLAMEGRAPH_MAX_DEPTH, FLAMEGRAPH_MAX_NODES, PROTOCOL_VERSION } from './constants'
+import {
+  APP_NAME_MAX_LENGTH,
+  BATCH_MAX_CHILD_SPANS,
+  BATCH_MAX_SPANS,
+  FLAMEGRAPH_MAX_DEPTH,
+  FLAMEGRAPH_MAX_NODES,
+  IDENTIFIER_MAX_LENGTH,
+  PROTOCOL_VERSION,
+  REGISTRY_MAX_ROUTES,
+  VALIDATION_ISSUE_LIMIT
+} from './constants'
 import type { ChildSpan, FlameNode, RequestSpan, RouteRegistryEntry, Runtime } from './types'
 import {
   validateChildSpan,
@@ -82,10 +92,19 @@ function prefixIssues(issues: ValidationIssue[], prefix: string): ValidationIssu
 function validateEntries(
   value: unknown,
   field: string,
+  maximumEntries: number,
   validateEntry: (entry: unknown) => ValidationIssue[]
 ): ValidationIssue[] {
   if (!Array.isArray(value)) return [{ path: field, expected: 'array' }]
-  return value.flatMap((entry, index) => prefixIssues(validateEntry(entry), `${field}[${index}]`))
+  if (value.length > maximumEntries) return [{ path: field, expected: `at most ${maximumEntries} entries` }]
+  const issues: ValidationIssue[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const entryIssues = validateEntry(value[index])
+    if (entryIssues.length === 0) continue
+    issues.push(...prefixIssues(entryIssues, `${field}[${index}]`))
+    if (issues.length >= VALIDATION_ISSUE_LIMIT) return issues.slice(0, VALIDATION_ISSUE_LIMIT)
+  }
+  return issues
 }
 
 function validateHandshake(value: Record<string, unknown>): ValidationIssue[] {
@@ -95,6 +114,9 @@ function validateHandshake(value: Record<string, unknown>): ValidationIssue[] {
     issues.push({ path: 'app', expected: 'object' })
   } else {
     if (typeof app['name'] !== 'string') issues.push({ path: 'app.name', expected: 'string' })
+    else if (app['name'].length > APP_NAME_MAX_LENGTH) {
+      issues.push({ path: 'app.name', expected: `string of at most ${APP_NAME_MAX_LENGTH} characters` })
+    }
     if (typeof app['framework'] !== 'string') issues.push({ path: 'app.framework', expected: 'string' })
     if (!['node', 'bun', 'deno', 'edge'].includes(app['runtime'] as string)) {
       issues.push({ path: 'app.runtime', expected: 'node | bun | deno | edge' })
@@ -103,15 +125,15 @@ function validateHandshake(value: Record<string, unknown>): ValidationIssue[] {
       issues.push({ path: 'app.pid', expected: 'number' })
     }
   }
-  issues.push(...validateEntries(value['routes'], 'routes', validateRouteRegistryEntry))
+  issues.push(...validateEntries(value['routes'], 'routes', REGISTRY_MAX_ROUTES, validateRouteRegistryEntry))
   return issues
 }
 
 function validateSpanBatch(value: Record<string, unknown>): ValidationIssue[] {
   const issues: ValidationIssue[] = []
-  issues.push(...validateEntries(value['spans'], 'spans', validateRequestSpan))
-  issues.push(...validateEntries(value['childSpans'], 'childSpans', validateChildSpan))
-  if (typeof value['droppedCount'] !== 'number' || value['droppedCount'] < 0) {
+  issues.push(...validateEntries(value['spans'], 'spans', BATCH_MAX_SPANS, validateRequestSpan))
+  issues.push(...validateEntries(value['childSpans'], 'childSpans', BATCH_MAX_CHILD_SPANS, validateChildSpan))
+  if (typeof value['droppedCount'] !== 'number' || !Number.isFinite(value['droppedCount']) || value['droppedCount'] < 0) {
     issues.push({ path: 'droppedCount', expected: 'non-negative number' })
   }
   return issues
@@ -143,7 +165,7 @@ function validateFlameNode(root: unknown): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const pending: PendingFlameNode[] = [{ value: root, depth: 1, parent: null, childIndex: 0 }]
   let visitedNodeCount = 0
-  while (pending.length > 0) {
+  while (pending.length > 0 && issues.length < VALIDATION_ISSUE_LIMIT) {
     const current = pending.pop()!
     visitedNodeCount += 1
     if (current.depth > FLAMEGRAPH_MAX_DEPTH) {
@@ -180,6 +202,8 @@ function validateProfileRequest(value: Record<string, unknown>): ValidationIssue
   const issues: ValidationIssue[] = []
   if (typeof value['requestId'] !== 'string' || value['requestId'] === '') {
     issues.push({ path: 'requestId', expected: 'non-empty string' })
+  } else if (value['requestId'].length > IDENTIFIER_MAX_LENGTH) {
+    issues.push({ path: 'requestId', expected: `string of at most ${IDENTIFIER_MAX_LENGTH} characters` })
   }
   if (typeof value['durationMs'] !== 'number' || value['durationMs'] <= 0) {
     issues.push({ path: 'durationMs', expected: 'positive number' })
@@ -191,6 +215,8 @@ function validateProfileResult(value: Record<string, unknown>): ValidationIssue[
   const issues: ValidationIssue[] = []
   if (typeof value['requestId'] !== 'string' || value['requestId'] === '') {
     issues.push({ path: 'requestId', expected: 'non-empty string' })
+  } else if (value['requestId'].length > IDENTIFIER_MAX_LENGTH) {
+    issues.push({ path: 'requestId', expected: `string of at most ${IDENTIFIER_MAX_LENGTH} characters` })
   }
   if (typeof value['ok'] !== 'boolean') issues.push({ path: 'ok', expected: 'boolean' })
   if (value['flamegraph'] !== undefined) issues.push(...prefixIssues(validateFlameNode(value['flamegraph']), 'flamegraph'))
@@ -236,7 +262,7 @@ export function decodeWireMessage(raw: string): DecodeResult {
       : type === 'span-batch'
         ? validateSpanBatch(parsed)
         : type === 'registry-update'
-          ? validateEntries(parsed['routes'], 'routes', validateRouteRegistryEntry)
+          ? validateEntries(parsed['routes'], 'routes', REGISTRY_MAX_ROUTES, validateRouteRegistryEntry)
           : type === 'profile-request'
             ? validateProfileRequest(parsed)
             : validateProfileResult(parsed)

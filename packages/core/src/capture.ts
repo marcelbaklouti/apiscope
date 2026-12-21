@@ -1,9 +1,10 @@
-import { ACTUAL_PATH_MAX_LENGTH, ERROR_MESSAGE_MAX_BYTES, ERROR_STACK_MAX_BYTES } from './constants'
+import { ACTUAL_PATH_MAX_LENGTH, ERROR_MESSAGE_MAX_BYTES, ERROR_STACK_MAX_BYTES, URL_MAX_LENGTH } from './constants'
 import { capBody, redactUrlQuery } from './redact'
 import type { SpanError } from './types'
 
 const UNKNOWN_ERROR_MESSAGE = 'Unknown error'
 const RAW_URL_SCAN_FACTOR = 4
+const urlUserInfo = /^([a-zA-Z][a-zA-Z\d+.-]*:\/\/)[^/?#@]*@/
 const absoluteUrlOrigin = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\/[^/?#]*/
 
 function isHighSurrogate(code: number): boolean {
@@ -42,6 +43,12 @@ export function buildActualPath(
   } catch {
     return '/'
   }
+}
+
+export function buildCapturedUrl(rawUrl: string, additionalRedactedParams: string[] = []): string {
+  const scanned = rawUrl.length > URL_MAX_LENGTH * RAW_URL_SCAN_FACTOR ? rawUrl.slice(0, URL_MAX_LENGTH * RAW_URL_SCAN_FACTOR) : rawUrl
+  const withoutCredentials = scanned.replace(urlUserInfo, '$1')
+  return capPreservingEscapes(redactUrlQuery(withoutCredentials, additionalRedactedParams), URL_MAX_LENGTH)
 }
 
 function readProperty(source: object, key: string): unknown {

@@ -1,3 +1,4 @@
+import { IDENTIFIER_MAX_LENGTH } from './constants'
 import type { Runtime } from './types'
 
 export interface ValidationIssue {
@@ -5,6 +6,7 @@ export interface ValidationIssue {
   expected: string
 }
 
+const LATEST_DATE_MS = 8.64e15
 const runtimes: readonly Runtime[] = ['node', 'bun', 'deno', 'edge']
 
 function joinPath(parent: string, key: string): string {
@@ -19,8 +21,23 @@ function requireString(issues: ValidationIssue[], record: Record<string, unknown
   if (typeof record[key] !== 'string') issues.push({ path: joinPath(path, key), expected: 'string' })
 }
 
+function requireIdentifier(issues: ValidationIssue[], record: Record<string, unknown>, key: string): void {
+  const identifier = record[key]
+  if (typeof identifier !== 'string') issues.push({ path: key, expected: 'string' })
+  else if (identifier.length > IDENTIFIER_MAX_LENGTH) {
+    issues.push({ path: key, expected: `string of at most ${IDENTIFIER_MAX_LENGTH} characters` })
+  }
+}
+
+function requireStatusCode(issues: ValidationIssue[], value: unknown): void {
+  if (typeof value !== 'number') issues.push({ path: 'statusCode', expected: 'number' })
+  else if (!Number.isInteger(value) || value < 0 || value > 999) {
+    issues.push({ path: 'statusCode', expected: 'integer from 0 to 999' })
+  }
+}
+
 function requireNumber(issues: ValidationIssue[], record: Record<string, unknown>, key: string, path: string): void {
-  if (typeof record[key] !== 'number' || Number.isNaN(record[key])) {
+  if (typeof record[key] !== 'number' || !Number.isFinite(record[key])) {
     issues.push({ path: joinPath(path, key), expected: 'number' })
   }
 }
@@ -35,10 +52,20 @@ function validateTiming(value: unknown, path: string): ValidationIssue[] {
   if (!isRecord(value)) return [{ path, expected: 'object' }]
   const issues: ValidationIssue[] = []
   requireNumber(issues, value, 'start', path)
-  if (value['ttfb'] !== null && (typeof value['ttfb'] !== 'number' || Number.isNaN(value['ttfb']))) {
+  if (value['ttfb'] !== null && (typeof value['ttfb'] !== 'number' || !Number.isFinite(value['ttfb']))) {
     issues.push({ path: joinPath(path, 'ttfb'), expected: 'number | null' })
   }
   requireNumber(issues, value, 'duration', path)
+  const start = value['start']
+  if (typeof start === 'number' && (start < 0 || start > LATEST_DATE_MS)) {
+    issues.push({ path: joinPath(path, 'start'), expected: 'milliseconds since the epoch' })
+  }
+  if (typeof value['duration'] === 'number' && value['duration'] < 0) {
+    issues.push({ path: joinPath(path, 'duration'), expected: 'non-negative number' })
+  }
+  if (typeof value['ttfb'] === 'number' && value['ttfb'] < 0) {
+    issues.push({ path: joinPath(path, 'ttfb'), expected: 'non-negative number | null' })
+  }
   return issues
 }
 
@@ -73,16 +100,16 @@ function validatePayload(value: unknown, path: string): ValidationIssue[] {
 export function validateRequestSpan(value: unknown): ValidationIssue[] {
   if (!isRecord(value)) return [{ path: '', expected: 'object' }]
   const issues: ValidationIssue[] = []
-  requireString(issues, value, 'id', '')
-  requireString(issues, value, 'traceId', '')
-  optionalString(issues, value, 'parentSpanId', '')
+  requireIdentifier(issues, value, 'id')
+  requireIdentifier(issues, value, 'traceId')
+  if (value['parentSpanId'] !== undefined) requireIdentifier(issues, value, 'parentSpanId')
   optionalString(issues, value, 'loadRunId', '')
   requireString(issues, value, 'method', '')
   if (value['routePattern'] !== null && typeof value['routePattern'] !== 'string') {
     issues.push({ path: 'routePattern', expected: 'string | null' })
   }
   requireString(issues, value, 'actualPath', '')
-  requireNumber(issues, value, 'statusCode', '')
+  requireStatusCode(issues, value['statusCode'])
   issues.push(...validateTiming(value['timing'], 'timing'))
   requireString(issues, value, 'framework', '')
   if (!runtimes.includes(value['runtime'] as Runtime)) {
@@ -98,9 +125,7 @@ function validateFetchChildSpan(value: Record<string, unknown>): ValidationIssue
   const issues: ValidationIssue[] = []
   requireString(issues, value, 'url', '')
   requireString(issues, value, 'method', '')
-  if (value['statusCode'] !== null && (typeof value['statusCode'] !== 'number' || Number.isNaN(value['statusCode']))) {
-    issues.push({ path: 'statusCode', expected: 'number | null' })
-  }
+  if (value['statusCode'] !== null) requireStatusCode(issues, value['statusCode'])
   return issues
 }
 
@@ -112,7 +137,7 @@ function validateDbChildSpan(value: Record<string, unknown>): ValidationIssue[] 
   if (value['target'] !== null && typeof value['target'] !== 'string') {
     issues.push({ path: 'target', expected: 'string | null' })
   }
-  if (value['rowCount'] !== null && (typeof value['rowCount'] !== 'number' || Number.isNaN(value['rowCount']))) {
+  if (value['rowCount'] !== null && (typeof value['rowCount'] !== 'number' || !Number.isFinite(value['rowCount']))) {
     issues.push({ path: 'rowCount', expected: 'number | null' })
   }
   return issues
@@ -121,9 +146,9 @@ function validateDbChildSpan(value: Record<string, unknown>): ValidationIssue[] 
 export function validateChildSpan(value: unknown): ValidationIssue[] {
   if (!isRecord(value)) return [{ path: '', expected: 'object' }]
   const issues: ValidationIssue[] = []
-  requireString(issues, value, 'id', '')
-  requireString(issues, value, 'parentSpanId', '')
-  requireString(issues, value, 'traceId', '')
+  requireIdentifier(issues, value, 'id')
+  requireIdentifier(issues, value, 'parentSpanId')
+  requireIdentifier(issues, value, 'traceId')
   issues.push(...validateTiming(value['timing'], 'timing'))
   issues.push(...validateError(value['error'], 'error'))
   const kind = value['kind']
