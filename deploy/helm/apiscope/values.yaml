@@ -1,5 +1,5 @@
 image:
-  repository: apiscope/collector
+  repository: ""
   tag: ""
   pullPolicy: IfNotPresent
 

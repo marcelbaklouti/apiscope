@@ -54,7 +54,9 @@ services:
       - storage
 
   collector:
-    image: apiscope/collector:latest
+    image: apiscope/collector:local
+    build:
+      context: ../..
     depends_on:
       clickhouse:
         condition: service_healthy

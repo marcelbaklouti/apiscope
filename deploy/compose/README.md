@@ -1,6 +1,6 @@
 # apiscope docker-compose self-host
 
-One-command self-host: `docker compose up` starts a Caddy reverse proxy, the collector, ClickHouse, and Valkey together. The collector uses the ClickHouse store, the Valkey live transport, tail sampling, and a password-protected dashboard. Caddy terminates TLS on port 443 and is the only service reachable from other machines.
+One-command self-host: `docker compose up --build` builds the collector image from this repository and starts a Caddy reverse proxy, the collector, ClickHouse, and Valkey together. The collector uses the ClickHouse store, the Valkey live transport, tail sampling, and a password-protected dashboard. Caddy terminates TLS on port 443 and is the only service reachable from other machines.
 
 ## Setup
 
@@ -44,8 +44,10 @@ One-command self-host: `docker compose up` starts a Caddy reverse proxy, the col
 5. Start the stack:
 
    ```bash
-   docker compose up
+   docker compose up --build
    ```
+
+   Run it from a checkout of this repository, because there is no public collector image. After updating the checkout, run the same command again.
 
 Open `https://<APISCOPE_DOMAIN>` for the dashboard. ClickHouse and Valkey are only reachable inside the compose network. The collector's own port `4620` is published on `127.0.0.1` only, for apps on the same host. ClickHouse data persists in the `clickhouse-data` named volume, certificates in `caddy-data`.
 
@@ -75,7 +77,7 @@ Point your apiscope adapter at the proxy with the matching token:
 wss://<APISCOPE_DOMAIN>
 ```
 
-with the `x-apiscope-app: web` header and the `APISCOPE_INGEST_TOKEN_WEB` bearer token, matching the `tokens` entry in `apiscope.config.ts`.
+as `APISCOPE_COLLECTOR_URL`, and the value of `APISCOPE_INGEST_TOKEN_WEB` as `APISCOPE_INGEST_TOKEN`. The adapter's `appName` must be `web`, matching the `tokens` entry in `apiscope.config.ts`. Adapters are off when `NODE_ENV=production`, so set `APISCOPE_ENABLED=true` there.
 
 ## Metrics
 

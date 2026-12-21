@@ -4,9 +4,18 @@ Runs the apiscope collector with a ClickHouse store, a Valkey live transport and
 
 ## Install
 
-Write the credentials to a values file that stays out of version control:
+There is no public collector image. Build it from this repository and push it to a registry your cluster can pull from:
+
+```bash
+docker build -t registry.example.com/apiscope-collector:0.2.2 .
+docker push registry.example.com/apiscope-collector:0.2.2
+```
+
+Write the image name and the credentials to a values file that stays out of version control. `image.tag` defaults to the chart's `appVersion`:
 
 ```yaml
+image:
+  repository: registry.example.com/apiscope-collector
 clickhouse:
   url: http://clickhouse:8123
 valkey:

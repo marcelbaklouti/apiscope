@@ -77,6 +77,7 @@ interface ChartValues {
 }
 
 const validValues: ChartValues = {
+  image: { repository: 'registry.test/apiscope-collector' },
   valkey: { url: 'valkeys://:valkey-password@valkey:6379' },
   secrets: { sessionSecret: longSecret, clickhousePassword: 'clickhouse', dashboardPasswordHash: 'hash', ingestTokens: { web: 'first-token' } }
 }
@@ -98,6 +99,11 @@ async function renderedConfig(rendered: string) {
 }
 
 describe.skipIf(!helmAvailable)('helm chart', () => {
+  it('asks for an image repository instead of pulling an image nobody published', () => {
+    expect(() => renderChart({ image: { repository: '' } })).toThrow(/image\.repository is required/)
+    expect(manifest(renderChart(), 'deployment.yaml')).toContain('image: "registry.test/apiscope-collector:')
+  })
+
   it('refuses an ingress without TLS unless it is explicitly allowed', () => {
     expect(() => renderChart({ ingress: { enabled: true } })).toThrow(/ingress\.tls\.enabled=true/)
     expect(renderChart({ ingress: { enabled: true, allowInsecure: true } })).toContain('kind: Ingress')
