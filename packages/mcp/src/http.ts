@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { CollectorClient } from './client'
@@ -8,6 +8,8 @@ import { createMcpServer } from './server'
 export interface HttpServerOptions {
   port: number
   host?: string
+  token?: string
+  allowedHosts?: string[]
 }
 
 export interface HttpServerHandle {
@@ -16,7 +18,12 @@ export interface HttpServerHandle {
 }
 
 const loopbackHostnames = new Set(['127.0.0.1', 'localhost', '[::1]'])
-const loopbackBindHosts = new Set(['127.0.0.1', 'localhost', '::1'])
+const loopbackBindHostPattern = /^(?:localhost|::1|127(?:\.\d{1,3}){3})$/
+
+interface Rejection {
+  statusCode: number
+  error: string
+}
 
 function singleHeader(request: IncomingMessage, name: string): string | null {
   const value = request.headers[name]
@@ -31,10 +38,21 @@ function hostnameOf(hostHeader: string): string {
   return portSeparator === -1 ? normalized : normalized.slice(0, portSeparator)
 }
 
-function checkRequestOrigin(request: IncomingMessage, enforceLoopbackHost: boolean): { statusCode: number; error: string } | null {
+function sha256(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest()
+}
+
+function checkToken(request: IncomingMessage, expectedTokenDigest: Buffer | null): Rejection | null {
+  if (expectedTokenDigest === null) return null
+  const presented = /^Bearer (.+)$/i.exec(singleHeader(request, 'authorization') ?? '')?.[1]
+  if (presented !== undefined && timingSafeEqual(sha256(presented), expectedTokenDigest)) return null
+  return { statusCode: 401, error: 'unauthorized' }
+}
+
+function checkRequestOrigin(request: IncomingMessage, allowedHostnames: ReadonlySet<string> | null): Rejection | null {
   const hostHeader = singleHeader(request, 'host')
   if (hostHeader === null) return { statusCode: 421, error: 'host-not-allowed' }
-  if (enforceLoopbackHost && !loopbackHostnames.has(hostnameOf(hostHeader))) {
+  if (allowedHostnames !== null && !allowedHostnames.has(hostnameOf(hostHeader))) {
     return { statusCode: 421, error: 'host-not-allowed' }
   }
   const origin = singleHeader(request, 'origin')
@@ -46,16 +64,31 @@ function checkRequestOrigin(request: IncomingMessage, enforceLoopbackHost: boole
 }
 
 export async function startHttpServer(client: CollectorClient, options: HttpServerOptions): Promise<HttpServerHandle> {
+  const bindHost = options.host ?? '127.0.0.1'
+  const isLoopbackBind = loopbackBindHostPattern.test(bindHost)
+  const token = options.token === undefined || options.token === '' ? null : options.token
+  if (!isLoopbackBind && token === null) {
+    throw new Error(
+      `refusing to serve mcp on "${bindHost}" without authentication: pass a bearer token in the token option of startHttpServer, or bind to 127.0.0.1`
+    )
+  }
+  const expectedTokenDigest = token === null ? null : sha256(token)
+  const configuredHostnames = (options.allowedHosts ?? []).map((host) => hostnameOf(host))
+  const allowedHostnames =
+    isLoopbackBind || configuredHostnames.length > 0
+      ? new Set([...(isLoopbackBind ? [...loopbackHostnames, bindHost] : []), ...configuredHostnames])
+      : null
   const server = createMcpServer(client)
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() })
   await server.connect(transport as Transport)
 
-  const bindHost = options.host ?? '127.0.0.1'
-  const enforceLoopbackHost = loopbackBindHosts.has(bindHost)
   const httpServer = createServer((request, response) => {
-    const verdict = checkRequestOrigin(request, enforceLoopbackHost)
+    const verdict = checkRequestOrigin(request, allowedHostnames) ?? checkToken(request, expectedTokenDigest)
     if (verdict !== null) {
-      response.writeHead(verdict.statusCode, { 'content-type': 'application/json' })
+      response.writeHead(verdict.statusCode, {
+        'content-type': 'application/json',
+        ...(verdict.statusCode === 401 ? { 'www-authenticate': 'Bearer' } : {})
+      })
       response.end(JSON.stringify({ error: verdict.error }))
       return
     }

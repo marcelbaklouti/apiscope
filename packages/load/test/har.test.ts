@@ -35,7 +35,35 @@ describe('HAR export', () => {
   })
 })
 
+describe('HAR export of hostile spans', () => {
+  it('keeps the export working and the host fixed for paths that parse as another authority', () => {
+    const paths = ['//x:abc', '//attacker.example/x', '/\\\\attacker.example/x', 'http://attacker.example/x', '/ok']
+    const har = spansToHar(paths.map((actualPath) => ({ ...span, actualPath })), { baseUrl: 'http://localhost:3000', creatorVersion: '0' })
+    expect(har.log.entries).toHaveLength(5)
+    expect(har.log.entries.map((entry) => new URL(entry.request.url).host)).toEqual(Array.from({ length: 5 }, () => 'localhost:3000'))
+    expect(har.log.entries.at(-1)?.request.url).toBe('http://localhost:3000/ok')
+  })
+
+  it('skips spans that cannot be exported and says how many', () => {
+    const broken = { ...span, timing: { start: 1e300, ttfb: null, duration: 1 } }
+    const har = spansToHar([broken, span], { baseUrl: 'http://localhost:3000', creatorVersion: '0' })
+    expect(har.log.entries).toHaveLength(1)
+    expect(har.log.comment).toBe('1 captured request could not be exported')
+    expect(spansToHar([span], { baseUrl: 'http://localhost:3000', creatorVersion: '0' }).log).not.toHaveProperty('comment')
+  })
+})
+
 describe('HAR import', () => {
+  it('redacts credentials in query strings and ignores malformed bodies', () => {
+    const [exported] = spansToHar([span], { baseUrl: 'http://localhost:3000', creatorVersion: '0' }).log.entries
+    if (exported === undefined) throw new Error('no entry')
+    const url = `http://localhost:3000/export?access_token=hunter2&page=2&note=${'n'.repeat(3000)}`
+    const entry = { ...exported, request: { ...exported.request, url, postData: { mimeType: 'x', text: 7 as never } } }
+    const spans = spansFromHar({ log: { version: '1.2', creator: { name: 'b', version: '1' }, entries: [entry] } }, { origin: 'http://localhost:3000' })
+    expect(spans[0]?.actualPath).toBe(`/export?access_token=[redacted]&page=2&note=${'n'.repeat(3000)}`)
+    expect(spans[0]?.request?.body).toBeUndefined()
+  })
+
   it('turns entries of one origin into spans and skips other origins and static assets', () => {
     const har: HarLog = {
       log: {

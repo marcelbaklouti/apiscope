@@ -85,4 +85,14 @@ describe('evaluateAssertions', () => {
   it('returns an empty list without assertions', () => {
     expect(evaluateAssertions(result({}), {})).toEqual([])
   })
+
+  it('fails any budget when requests were never sent', () => {
+    const saturated = result({ droppedRequests: 40 })
+    expect(evaluateAssertions(saturated, { p95MaxMs: 100 })).toEqual([
+      { name: 'p95MaxMs', limit: 100, actual: 40, passed: true },
+      { name: 'droppedRequests', limit: 0, actual: 40, passed: false }
+    ])
+    expect(evaluateAssertions(saturated, {})).toEqual([])
+    expect(evaluateAssertions(result({ droppedRequests: 0 }), { p95MaxMs: 100 })).toHaveLength(1)
+  })
 })

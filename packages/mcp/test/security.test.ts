@@ -62,6 +62,40 @@ describe('mcp security', () => {
     expect(await postStatus(handle.port, { host: `127.0.0.1:${handle.port}` })).toBe(200)
   })
 
+  it('refuses to listen beyond loopback without a token', async () => {
+    for (const host of ['0.0.0.0', '::', '', '192.168.0.10']) {
+      await expect(startHttpServer(recordingClient([]), { port: 0, host }), host).rejects.toThrow(/token/)
+      await expect(startHttpServer(recordingClient([]), { port: 0, host, token: '' }), host).rejects.toThrow(/token/)
+    }
+  })
+
+  it('requires the bearer token on every request when one is configured', async () => {
+    for (const host of ['0.0.0.0', '127.0.0.1']) {
+      const started = await startHttpServer(recordingClient([]), { port: 0, host, token: 'mcp-token' })
+      handle = started
+      const hostHeader = { host: `127.0.0.1:${started.port}` }
+      expect(await postStatus(started.port, hostHeader)).toBe(401)
+      expect(await postStatus(started.port, { ...hostHeader, authorization: 'Bearer wrong' })).toBe(401)
+      expect(await postStatus(started.port, { ...hostHeader, authorization: 'mcp-token' })).toBe(401)
+      expect(await postStatus(started.port, { ...hostHeader, authorization: 'Bearer mcp-token' })).toBe(200)
+      await started.close()
+      handle = undefined
+    }
+  })
+
+  it('enforces allowedHosts on every bind', async () => {
+    const authorization = 'Bearer mcp-token'
+    const everywhere = await startHttpServer(recordingClient([]), { port: 0, host: '0.0.0.0', token: 'mcp-token', allowedHosts: ['mcp.internal'] })
+    handle = everywhere
+    expect(await postStatus(everywhere.port, { host: `evil.example:${everywhere.port}`, authorization })).toBe(421)
+    expect(await postStatus(everywhere.port, { host: `mcp.internal:${everywhere.port}`, authorization })).toBe(200)
+    await everywhere.close()
+    const local = await startHttpServer(recordingClient([]), { port: 0, allowedHosts: ['mcp.internal:8443'] })
+    handle = local
+    expect(await postStatus(local.port, { host: `evil.example:${local.port}` })).toBe(421)
+    expect(await postStatus(local.port, { host: 'mcp.internal' })).toBe(200)
+  })
+
   it('does not accept hooksModule or allowRemoteHosts in run_load_scenario', async () => {
     const startedRuns: unknown[] = []
     const mcpServer = createMcpServer(recordingClient(startedRuns))

@@ -1,6 +1,7 @@
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { AdvisorContext, Finding } from '../types'
 import type { Rule } from '../engine'
+import { childrenByParent, spansForRoute } from '../context-index'
 import { resolveFix } from '../fixes'
 import { formatPercent } from '../util/statement'
 
@@ -11,14 +12,14 @@ interface Attribution {
   spanIds: string[]
 }
 
-function attributeRoute(spans: RequestSpan[], childrenByParent: Map<string, ChildSpan[]>): Attribution | null {
+function attributeRoute(spans: readonly RequestSpan[], childSpansByParent: ReadonlyMap<string, ChildSpan[]>): Attribution | null {
   let codeMs = 0
   let dbMs = 0
   let fetchMs = 0
   const spanIds: string[] = []
   let withChildren = 0
   for (const span of spans) {
-    const children = childrenByParent.get(span.id) ?? []
+    const children = childSpansByParent.get(span.id) ?? []
     if (children.length === 0) continue
     withChildren += 1
     spanIds.push(span.id)
@@ -36,27 +37,19 @@ function attributeRoute(spans: RequestSpan[], childrenByParent: Map<string, Chil
   return { codeMs: codeMs / withChildren, dbMs: dbMs / withChildren, fetchMs: fetchMs / withChildren, spanIds }
 }
 
-function childrenByParentMap(childSpans: ChildSpan[]): Map<string, ChildSpan[]> {
-  const map = new Map<string, ChildSpan[]>()
-  for (const child of childSpans) map.set(child.parentSpanId, [...(map.get(child.parentSpanId) ?? []), child])
-  return map
-}
-
 export const whereTimeGoesRule: Rule = {
   id: 'where-time-goes',
   category: 'performance',
   detect(context: AdvisorContext): Finding[] {
     const minSample = context.config.rules['where-time-goes']?.minimumSampleSize ?? 10
     const warnMs = context.config.thresholds.slowRouteP95Ms
-    const childrenByParent = childrenByParentMap(context.childSpans)
+    const childSpansByParent = childrenByParent(context)
     const fallbackFramework = context.apps[0]?.framework ?? 'unknown'
     const findings: Finding[] = []
     for (const stats of context.routeStats) {
       if (stats.count < minSample || stats.p95 < warnMs) continue
-      const routeSpans = context.spans.filter(
-        (span) => span.routePattern === stats.routePattern && span.method === stats.method
-      )
-      const attribution = attributeRoute(routeSpans, childrenByParent)
+      const routeSpans = spansForRoute(context, stats.routePattern, stats.method)
+      const attribution = attributeRoute(routeSpans, childSpansByParent)
       if (attribution === null) continue
       const total = attribution.codeMs + attribution.dbMs + attribution.fetchMs
       if (total <= 0) continue

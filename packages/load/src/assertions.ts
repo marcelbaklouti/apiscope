@@ -42,5 +42,9 @@ export function evaluateAssertions(result: LoadRunResult, assertions: LoadAssert
     const target = result.perTarget.find((entry) => entry.label === label)
     outcomes.push(...targetOutcomes(label, target, targetAssertions))
   }
+  const droppedRequests = result.droppedRequests ?? 0
+  if (outcomes.length > 0 && droppedRequests > 0) {
+    outcomes.push({ name: 'droppedRequests', limit: 0, actual: droppedRequests, passed: false })
+  }
   return outcomes
 }

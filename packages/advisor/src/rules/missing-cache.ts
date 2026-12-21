@@ -2,6 +2,7 @@ import type { RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
 import { resolveFix } from '../fixes'
+import { appendToGroup } from '../util/grouping'
 import { headerValue } from '../util/statement'
 
 function lacksCacheHeaders(span: RequestSpan): boolean {
@@ -28,8 +29,7 @@ export const missingCacheHeadersRule: Rule = {
     const byRoute = new Map<string, RequestSpan[]>()
     for (const span of offenders) {
       if (span.routePattern === null) continue
-      const key = span.routePattern
-      byRoute.set(key, [...(byRoute.get(key) ?? []), span])
+      appendToGroup(byRoute, span.routePattern, span)
     }
     const findings: Finding[] = []
     for (const [routePattern, spans] of byRoute) {

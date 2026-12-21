@@ -38,6 +38,7 @@ export class RunAggregator {
   private unexpectedStatusCount = 0
   private eventLoopLagP99Ms = 0
   private maxScheduleDeviationMs = 0
+  private droppedRequests = 0
 
   constructor(
     private readonly scenario: LoadScenario,
@@ -85,6 +86,11 @@ export class RunAggregator {
   addWorkerHealth(message: WorkerDoneMessage): void {
     this.eventLoopLagP99Ms = Math.max(this.eventLoopLagP99Ms, message.eventLoopLagP99Ms)
     this.maxScheduleDeviationMs = Math.max(this.maxScheduleDeviationMs, message.maxScheduleDeviationMs)
+    this.droppedRequests += message.droppedRequests ?? 0
+  }
+
+  receivedAnyResponse(): boolean {
+    return this.totalRequests > this.transportErrorCount
   }
 
   snapshot(): { totalRequests: number; errorCount: number; latencyP95: number } {
@@ -142,6 +148,7 @@ export class RunAggregator {
       }),
       targetRps,
       achievedRps: input.durationMs === 0 ? 0 : this.totalRequests / (input.durationMs / 1000),
+      droppedRequests: this.droppedRequests,
       durationMs: input.durationMs,
       workerHealth: {
         eventLoopLagP99Ms: this.eventLoopLagP99Ms,

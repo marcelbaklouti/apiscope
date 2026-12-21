@@ -43,6 +43,7 @@ export interface SampleEntry {
 export interface WorkerSampleMessage {
   type: 'samples'
   entries: SampleEntry[]
+  stoppedAtDeadline?: boolean
 }
 
 export interface WorkerDoneMessage {
@@ -50,6 +51,8 @@ export interface WorkerDoneMessage {
   eventLoopLagP99Ms: number
   maxScheduleDeviationMs: number
   attempted: number
+  droppedRequests?: number
+  stoppedAtDeadline?: boolean
 }
 
 export interface WorkerErrorMessage {
@@ -59,7 +62,12 @@ export interface WorkerErrorMessage {
 
 export type WorkerMessage = WorkerSampleMessage | WorkerDoneMessage | WorkerErrorMessage
 
-export interface WorkerInput {
+export interface WorkerLimits {
+  maxInFlight?: number
+  drainGraceMs?: number
+}
+
+export interface WorkerInput extends WorkerLimits {
   scenario: LoadScenario
   workerIndex: number
   workerCount: number
@@ -92,6 +100,7 @@ export interface LoadRunResult {
   perTarget: TargetResult[]
   targetRps: number | null
   achievedRps: number
+  droppedRequests?: number
   durationMs: number
   workerHealth: { eventLoopLagP99Ms: number; maxScheduleDeviationMs: number }
   generatedTraceIds: { count: number; sample: string[] }

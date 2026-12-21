@@ -1,6 +1,7 @@
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
+import { childrenByParent, spansById } from '../context-index'
 import { resolveFix } from '../fixes'
 import { formatPercent, humanizeMs, normalizeStatement } from '../util/statement'
 
@@ -33,23 +34,16 @@ function slowestChild(children: ChildSpan[]): ChildSpan | null {
   return [...children].sort((left, right) => right.timing.duration - left.timing.duration)[0]!
 }
 
-function childrenByParent(childSpans: ChildSpan[]): Map<string, ChildSpan[]> {
-  const map = new Map<string, ChildSpan[]>()
-  for (const child of childSpans) map.set(child.parentSpanId, [...(map.get(child.parentSpanId) ?? []), child])
-  return map
-}
-
 export const slowDependencyRule: Rule = {
   id: 'slow-dependency',
   category: 'dependencies',
   detect(context): Finding[] {
     const minSample = context.config.rules['slow-dependency']?.minimumSampleSize ?? 10
     const shareThreshold = context.config.thresholds.slowDependencyShare
-    const byParent = childrenByParent(context.childSpans)
-    const spansById = new Map(context.spans.map((span) => [span.id, span]))
+    const requestSpansById = spansById(context)
     const groups = new Map<string, AffectedGroup>()
-    for (const [parentSpanId, children] of byParent) {
-      const parent = spansById.get(parentSpanId)
+    for (const [parentSpanId, children] of childrenByParent(context)) {
+      const parent = requestSpansById.get(parentSpanId)
       if (parent === undefined || parent.routePattern === null || parent.timing.duration <= 0) continue
       const child = slowestChild(children)
       if (child === null || child.timing.duration < MINIMUM_DEPENDENCY_MS) continue

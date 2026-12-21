@@ -2,6 +2,7 @@ import type { RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
 import { resolveFix } from '../fixes'
+import { appendToGroup } from '../util/grouping'
 import { formatPercent, headerValue, humanizeBytes, isTextyContentType, responseBytes } from '../util/statement'
 
 const COMPRESSED_ENCODINGS = new Set(['gzip', 'br', 'deflate'])
@@ -41,8 +42,7 @@ export const uncompressedResponsesRule: Rule = {
     if (offenders.length === 0) return []
     const byRoute = new Map<string, RequestSpan[]>()
     for (const span of offenders) {
-      const key = span.routePattern ?? span.actualPath
-      byRoute.set(key, [...(byRoute.get(key) ?? []), span])
+      appendToGroup(byRoute, span.routePattern ?? span.actualPath, span)
     }
     const qualifyingRoutes = [...byRoute.entries()].filter(([, spans]) => spans.length >= minSample)
     if (qualifyingRoutes.length === 0) return []

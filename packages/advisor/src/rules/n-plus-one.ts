@@ -1,6 +1,7 @@
 import type { ChildSpan, DbChildSpan, RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
+import { childrenByParent, spansById } from '../context-index'
 import { resolveFix } from '../fixes'
 import { humanizeMs, normalizeStatement } from '../util/statement'
 
@@ -32,22 +33,15 @@ export function detectNPlusOneGroups(childSpans: ChildSpan[]): QueryGroup[] {
   return [...groups.values()].filter((group) => group.count >= 2)
 }
 
-function childrenByParent(childSpans: ChildSpan[]): Map<string, ChildSpan[]> {
-  const map = new Map<string, ChildSpan[]>()
-  for (const child of childSpans) map.set(child.parentSpanId, [...(map.get(child.parentSpanId) ?? []), child])
-  return map
-}
-
 export const nPlusOneRule: Rule = {
   id: 'n-plus-one',
   category: 'database',
   detect(context): Finding[] {
     const minSample = context.config.rules['n-plus-one']?.minimumSampleSize ?? 3
-    const byParent = childrenByParent(context.childSpans)
-    const spansById = new Map(context.spans.map((span) => [span.id, span]))
+    const requestSpansById = spansById(context)
     const affectedByRoute = new Map<string, { spans: RequestSpan[]; worst: QueryGroup }>()
-    for (const [parentSpanId, children] of byParent) {
-      const parent = spansById.get(parentSpanId)
+    for (const [parentSpanId, children] of childrenByParent(context)) {
+      const parent = requestSpansById.get(parentSpanId)
       if (parent === undefined || parent.routePattern === null) continue
       const groups = detectNPlusOneGroups(children).filter((group) => group.count >= 3)
       if (groups.length === 0) continue

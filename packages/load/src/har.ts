@@ -1,4 +1,4 @@
-import type { RequestSpan } from '@apiscope/core'
+import { buildActualPath, redactUrlQuery, type RequestSpan } from '@apiscope/core'
 
 export interface HarNameValue {
   name: string
@@ -44,6 +44,7 @@ export interface HarLog {
     version: string
     creator: { name: string; version: string }
     entries: HarEntry[]
+    comment?: string
   }
 }
 
@@ -76,46 +77,64 @@ function byteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength
 }
 
+function harEntryFromSpan(span: RequestSpan, origin: string): HarEntry {
+  const url = new URL(`${origin}${buildActualPath(span.actualPath)}`)
+  const requestBody = span.request?.body
+  const responseBody = span.response?.body
+  const waitMs = span.timing.ttfb ?? span.timing.duration
+  return {
+    startedDateTime: new Date(span.timing.start).toISOString(),
+    time: span.timing.duration,
+    request: {
+      method: span.method,
+      url: url.toString(),
+      httpVersion: 'HTTP/1.1',
+      headers: headerEntries(span.request?.headers),
+      queryString: [...url.searchParams].map(([name, value]) => ({ name, value })),
+      cookies: [],
+      headersSize: -1,
+      bodySize: requestBody === undefined ? 0 : byteLength(requestBody),
+      ...(requestBody === undefined ? {} : { postData: { mimeType: contentTypeOf(span.request?.headers), text: requestBody } })
+    },
+    response: {
+      status: span.statusCode,
+      statusText: '',
+      httpVersion: 'HTTP/1.1',
+      headers: headerEntries(span.response?.headers),
+      cookies: [],
+      content: {
+        size: responseBody === undefined ? 0 : byteLength(responseBody),
+        mimeType: contentTypeOf(span.response?.headers),
+        ...(responseBody === undefined ? {} : { text: responseBody })
+      },
+      redirectURL: '',
+      headersSize: -1,
+      bodySize: responseBody === undefined ? -1 : byteLength(responseBody)
+    },
+    cache: {},
+    timings: { send: 0, wait: waitMs, receive: Math.max(0, span.timing.duration - waitMs) }
+  }
+}
+
 export function spansToHar(spans: RequestSpan[], options: SpansToHarOptions): HarLog {
-  const entries = spans.map((span): HarEntry => {
-    const url = new URL(span.actualPath, options.baseUrl)
-    const requestBody = span.request?.body
-    const responseBody = span.response?.body
-    const waitMs = span.timing.ttfb ?? span.timing.duration
-    return {
-      startedDateTime: new Date(span.timing.start).toISOString(),
-      time: span.timing.duration,
-      request: {
-        method: span.method,
-        url: url.toString(),
-        httpVersion: 'HTTP/1.1',
-        headers: headerEntries(span.request?.headers),
-        queryString: [...url.searchParams].map(([name, value]) => ({ name, value })),
-        cookies: [],
-        headersSize: -1,
-        bodySize: requestBody === undefined ? 0 : byteLength(requestBody),
-        ...(requestBody === undefined ? {} : { postData: { mimeType: contentTypeOf(span.request?.headers), text: requestBody } })
-      },
-      response: {
-        status: span.statusCode,
-        statusText: '',
-        httpVersion: 'HTTP/1.1',
-        headers: headerEntries(span.response?.headers),
-        cookies: [],
-        content: {
-          size: responseBody === undefined ? 0 : byteLength(responseBody),
-          mimeType: contentTypeOf(span.response?.headers),
-          ...(responseBody === undefined ? {} : { text: responseBody })
-        },
-        redirectURL: '',
-        headersSize: -1,
-        bodySize: responseBody === undefined ? -1 : byteLength(responseBody)
-      },
-      cache: {},
-      timings: { send: 0, wait: waitMs, receive: Math.max(0, span.timing.duration - waitMs) }
+  const origin = new URL(options.baseUrl).origin
+  const entries: HarEntry[] = []
+  for (const span of spans) {
+    try {
+      entries.push(harEntryFromSpan(span, origin))
+    } catch {
+      continue
     }
-  })
-  return { log: { version: '1.2', creator: { name: 'apiscope', version: options.creatorVersion }, entries } }
+  }
+  const skipped = spans.length - entries.length
+  return {
+    log: {
+      version: '1.2',
+      creator: { name: 'apiscope', version: options.creatorVersion },
+      entries,
+      ...(skipped === 0 ? {} : { comment: `${skipped} captured request${skipped === 1 ? '' : 's'} could not be exported` })
+    }
+  }
 }
 
 function isHarLog(input: unknown): input is HarLog {
@@ -151,13 +170,14 @@ export function spansFromHar(input: HarLog, options: SpansFromHarOptions): Reque
       if (header.name.startsWith(':')) continue
       headers[header.name.toLowerCase()] = header.value
     }
-    const body = entry.request.postData?.text
+    const postedText: unknown = entry.request.postData?.text
+    const body = typeof postedText === 'string' ? postedText : undefined
     spans.push({
       id: `har-${index}`,
       traceId: `har-${index}`,
       method: entry.request.method.toUpperCase(),
       routePattern: null,
-      actualPath: `${url.pathname}${url.search}`,
+      actualPath: redactUrlQuery(`${url.pathname}${url.search}`),
       statusCode: typeof entry.response?.status === 'number' ? entry.response.status : 0,
       timing: {
         start: Number.isFinite(startedAt) ? startedAt : 0,

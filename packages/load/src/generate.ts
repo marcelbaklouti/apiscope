@@ -1,5 +1,6 @@
 import type { RequestSpan } from '@apiscope/core'
 import { isExpectedStatus } from './aggregator'
+import { bodyContainsSecret, redactSecretQueryValues } from './secret-content'
 import type { LoadAssertions, LoadScenario, LoadTarget, TargetAssertions } from './types'
 
 export interface GenerateScenarioInput {
@@ -24,6 +25,7 @@ export interface GeneratedScenario {
   scenario: LoadScenario
   assertions: GeneratedAssertions
   observed: { totalRequests: number; windowMs: number; averageRps: number; peakRps: number }
+  omittedBodies?: string[]
 }
 
 const defaultDurationMs = 60000
@@ -51,46 +53,10 @@ function computePeakRps(spans: RequestSpan[]): number {
   return Math.max(...countBySecond.values())
 }
 
-const secretLookingKeyPattern = /pass(word|wd|phrase)?|secret|token|api[-_]?key|auth|credential|private[-_]?key|session|cookie|otp|pin$|ssn|card[-_]?number|cvv|iban/i
-
-function jsonContainsSecretLookingKey(value: unknown): boolean {
-  const pending: unknown[] = [value]
-  let visited = 0
-  while (pending.length > 0 && visited < 10_000) {
-    const current = pending.pop()
-    visited += 1
-    if (Array.isArray(current)) {
-      pending.push(...current)
-      continue
-    }
-    if (typeof current !== 'object' || current === null) continue
-    for (const [key, nested] of Object.entries(current)) {
-      if (secretLookingKeyPattern.test(key)) return true
-      pending.push(nested)
-    }
-  }
-  return pending.length > 0
-}
-
-function bodyContainsSecretLookingFields(body: string): boolean {
-  try {
-    return jsonContainsSecretLookingKey(JSON.parse(body))
-  } catch {}
-  if (body.includes('=')) {
-    for (const key of new URLSearchParams(body).keys()) {
-      if (secretLookingKeyPattern.test(key)) return true
-    }
-    return false
-  }
-  return secretLookingKeyPattern.test(body)
-}
-
 function representativeBody(spans: RequestSpan[], method: string): string | undefined {
   if (!bodyCarryingMethods.has(method)) return undefined
   const withBody = [...spans].sort((a, b) => b.timing.start - a.timing.start).find((span) => span.request?.body !== undefined)
-  const body = withBody?.request?.body
-  if (body === undefined || bodyContainsSecretLookingFields(body)) return undefined
-  return body
+  return withBody?.request?.body
 }
 
 const contentNegotiationHeaders = ['content-type', 'accept']
@@ -106,11 +72,13 @@ function representativeHeaders(spans: RequestSpan[]): Record<string, string> | u
   return Object.keys(kept).length === 0 ? undefined : kept
 }
 
-function buildTarget(spans: RequestSpan[], totalRequests: number, label: string): LoadTarget {
+function buildTarget(spans: RequestSpan[], totalRequests: number, label: string): { target: LoadTarget; bodyOmitted: boolean } {
   const mostRecent = spans.reduce((latest, span) => (span.timing.start > latest.timing.start ? span : latest))
-  const body = representativeBody(spans, mostRecent.method)
+  const capturedBody = representativeBody(spans, mostRecent.method)
+  const bodyOmitted = capturedBody !== undefined && bodyContainsSecret(capturedBody)
+  const body = bodyOmitted ? undefined : capturedBody
   const headers = representativeHeaders(spans)
-  return {
+  const target: LoadTarget = {
     method: mostRecent.method,
     path: mostRecent.actualPath,
     label,
@@ -118,6 +86,7 @@ function buildTarget(spans: RequestSpan[], totalRequests: number, label: string)
     ...(headers === undefined ? {} : { headers }),
     ...(body === undefined ? {} : { body })
   }
+  return { target, bodyOmitted }
 }
 
 function buildRouteBudget(pattern: string, method: string, spans: RequestSpan[]): RouteAssertionBudget {
@@ -151,7 +120,8 @@ export function generateScenario(input: GenerateScenarioInput): GeneratedScenari
   const peakRps = computePeakRps(input.spans)
 
   const groups = new Map<string, RequestSpan[]>()
-  for (const span of input.spans) {
+  for (const capturedSpan of input.spans) {
+    const span = { ...capturedSpan, actualPath: redactSecretQueryValues(capturedSpan.actualPath) }
     const key = groupKey(span)
     const existing = groups.get(key)
     if (existing === undefined) groups.set(key, [span])
@@ -159,12 +129,15 @@ export function generateScenario(input: GenerateScenarioInput): GeneratedScenari
   }
 
   const targets: LoadTarget[] = []
+  const omittedBodies: string[] = []
   const perRoute: RouteAssertionBudget[] = []
   const targetAssertions: Record<string, TargetAssertions> = {}
   for (const [label, spans] of groups) {
     const firstSpan = spans[0]
     if (firstSpan === undefined) continue
-    targets.push(buildTarget(spans, totalRequests, label))
+    const { target, bodyOmitted } = buildTarget(spans, totalRequests, label)
+    targets.push(target)
+    if (bodyOmitted) omittedBodies.push(label)
     const pattern = firstSpan.routePattern ?? firstSpan.actualPath
     const budget = buildRouteBudget(pattern, firstSpan.method, spans)
     perRoute.push(budget)
@@ -201,6 +174,7 @@ export function generateScenario(input: GenerateScenarioInput): GeneratedScenari
       targets: targetAssertions,
       perRoute
     },
-    observed: { totalRequests, windowMs, averageRps, peakRps }
+    observed: { totalRequests, windowMs, averageRps, peakRps },
+    ...(omittedBodies.length === 0 ? {} : { omittedBodies })
   }
 }

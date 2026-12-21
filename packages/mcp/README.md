@@ -29,7 +29,7 @@ For clients that connect over HTTP instead of stdio:
 npx apiscope mcp --http --port 7000
 ```
 
-The HTTP server listens on `127.0.0.1` and checks `Host` and `Origin`, so other websites can't talk to it.
+The HTTP server listens on `127.0.0.1` and checks `Host` and `Origin`, so other websites can't talk to it. Set `APISCOPE_MCP_TOKEN` to also require an `Authorization: Bearer <token>` header on every request.
 
 The server finds the collector from `--collector <url>`, then `APISCOPE_COLLECTOR_URL`, then the host and port in `apiscope.config.ts` (`http://127.0.0.1:4620` by default).
 
@@ -58,6 +58,13 @@ import { createCollectorClient, createMcpServer, startStdioServer } from '@apisc
 ```
 
 `createCollectorClient` talks to the collector's HTTP API. `startStdioServer(client)` and `startHttpServer(client, options)` run the server over stdio or streamable HTTP; `createMcpServer(client)` returns the server with all tools registered if you want to connect your own transport.
+
+| `startHttpServer` option | Meaning |
+| --- | --- |
+| `port` | Port to listen on, `0` picks a free one |
+| `host` | Address to listen on, `127.0.0.1` by default. Any address beyond loopback needs a `token` |
+| `token` | Bearer token that every request must send |
+| `allowedHosts` | Host names accepted in the `Host` header, in addition to the loopback names on a loopback bind |
 
 ## Compatibility
 

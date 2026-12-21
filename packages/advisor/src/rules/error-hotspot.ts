@@ -1,6 +1,6 @@
-import type { RequestSpan } from '@apiscope/core'
 import type { Finding, FindingSeverity } from '../types'
 import type { Rule } from '../engine'
+import { spansForRoute } from '../context-index'
 import { resolveFix } from '../fixes'
 import { formatPercent } from '../util/statement'
 
@@ -16,9 +16,7 @@ export const errorHotspotRule: Rule = {
     const findings: Finding[] = []
     for (const stats of context.routeStats) {
       if (stats.count < minSample) continue
-      const routeSpans = context.spans.filter(
-        (span) => span.routePattern === stats.routePattern && span.method === stats.method
-      )
+      const routeSpans = spansForRoute(context, stats.routePattern, stats.method)
       const clientErrors = routeSpans.filter((span) => span.statusCode >= 400 && span.statusCode < 500).length
       const serverErrorRate = stats.errorCount / stats.count
       const clientErrorRate = routeSpans.length === 0 ? 0 : clientErrors / routeSpans.length

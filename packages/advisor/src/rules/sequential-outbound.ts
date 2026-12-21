@@ -1,6 +1,7 @@
 import type { ChildSpan, FetchChildSpan, RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
+import { childrenByParent, spansById } from '../context-index'
 import { resolveFix } from '../fixes'
 import { humanizeMs } from '../util/statement'
 
@@ -23,23 +24,16 @@ export function nonOverlappingFetches(children: ChildSpan[], minDurationMs = 0):
   return fetches
 }
 
-function childrenByParent(childSpans: ChildSpan[]): Map<string, ChildSpan[]> {
-  const map = new Map<string, ChildSpan[]>()
-  for (const child of childSpans) map.set(child.parentSpanId, [...(map.get(child.parentSpanId) ?? []), child])
-  return map
-}
-
 export const sequentialOutboundRule: Rule = {
   id: 'sequential-outbound',
   category: 'dependencies',
   detect(context): Finding[] {
     const minSample = context.config.rules['sequential-outbound']?.minimumSampleSize ?? 3
     const minDuration = context.config.thresholds.sequentialOutboundMinMs
-    const byParent = childrenByParent(context.childSpans)
-    const spansById = new Map(context.spans.map((span) => [span.id, span]))
+    const requestSpansById = spansById(context)
     const affectedByRoute = new Map<string, { spans: RequestSpan[]; serialMs: number; count: number }>()
-    for (const [parentSpanId, children] of byParent) {
-      const parent = spansById.get(parentSpanId)
+    for (const [parentSpanId, children] of childrenByParent(context)) {
+      const parent = requestSpansById.get(parentSpanId)
       if (parent === undefined || parent.routePattern === null) continue
       const fetches = nonOverlappingFetches(children, minDuration)
       if (fetches.length < 2) continue

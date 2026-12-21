@@ -1,5 +1,6 @@
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
+import { spansForRoute } from '../context-index'
 import { resolveFix } from '../fixes'
 import { humanizeMs } from '../util/statement'
 
@@ -16,9 +17,7 @@ export const unstableLatencyRule: Rule = {
       const ratio = stats.p99 / stats.p50
       if (ratio < ratioThreshold) continue
       const routePattern = stats.routePattern ?? '(unmatched)'
-      const routeSpans = context.spans.filter(
-        (span) => span.routePattern === stats.routePattern && span.method === stats.method
-      )
+      const routeSpans = spansForRoute(context, stats.routePattern, stats.method)
       const slowest = [...routeSpans].sort((left, right) => right.timing.duration - left.timing.duration)
       findings.push({
         ruleId: 'unstable-latency',

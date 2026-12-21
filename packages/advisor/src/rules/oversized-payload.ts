@@ -2,6 +2,7 @@ import type { RequestSpan } from '@apiscope/core'
 import type { Finding } from '../types'
 import type { Rule } from '../engine'
 import { resolveFix } from '../fixes'
+import { appendToGroup } from '../util/grouping'
 import { humanizeBytes, responseBytes } from '../util/statement'
 
 function median(values: number[]): number {
@@ -23,7 +24,7 @@ export const oversizedPayloadRule: Rule = {
       if (span.routePattern === null) continue
       const bytes = responseBytes(span.response)
       if (bytes === null || bytes < threshold) continue
-      byRoute.set(span.routePattern, [...(byRoute.get(span.routePattern) ?? []), span])
+      appendToGroup(byRoute, span.routePattern, span)
     }
     const findings: Finding[] = []
     for (const [routePattern, spans] of byRoute) {

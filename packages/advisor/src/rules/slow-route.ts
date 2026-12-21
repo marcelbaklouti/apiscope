@@ -1,14 +1,11 @@
 import type { RequestSpan } from '@apiscope/core'
-import type { AdvisorContext, Finding } from '../types'
+import type { Finding } from '../types'
 import type { Rule } from '../engine'
+import { spansForRoute } from '../context-index'
 import { resolveFix } from '../fixes'
 import { humanizeMs } from '../util/statement'
 
-function spansForRoute(context: AdvisorContext, routePattern: string | null, method: string): RequestSpan[] {
-  return context.spans.filter((span) => span.routePattern === routePattern && span.method === method)
-}
-
-function frameworkFor(spans: RequestSpan[], fallback: string): string {
+function frameworkFor(spans: readonly RequestSpan[], fallback: string): string {
   return spans[0]?.framework ?? fallback
 }
 

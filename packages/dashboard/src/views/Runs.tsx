@@ -6,7 +6,7 @@ import type { RunDetail, RunSummary } from '../lib/types'
 function formatAssertionValue(name: string, value: number): string {
   if (name.endsWith('errorRateMax')) return `${(value * 100).toFixed(2)}%`
   if (name.endsWith('achievedRpsMin')) return `${value.toFixed(1)} rps`
-  if (name.endsWith(' requests')) return String(value)
+  if (name.endsWith(' requests') || name === 'droppedRequests') return value.toLocaleString()
   return formatMilliseconds(value)
 }
 
@@ -15,6 +15,7 @@ const ASSERTION_LABELS: Record<string, string> = {
   p95MaxMs: 'p95 at most',
   p99MaxMs: 'p99 at most',
   errorRateMax: 'Error rate at most',
+  droppedRequests: 'Requests not sent',
   achievedRpsMin: 'Rate at least',
   requests: 'Received requests'
 }
@@ -187,6 +188,11 @@ export function Runs({ runId }: { runId: string }) {
           )}{' '}
           One in twenty took longer than <span className="figure">{formatMilliseconds(detail.result.latency.p95)}</span>.
         </p>
+        {(detail.result.droppedRequests ?? 0) > 0 && (
+          <p className="detail-warning" data-testid="run-dropped-requests">
+            {(detail.result.droppedRequests ?? 0).toLocaleString()} requests were never sent, because the app fell too far behind the planned rate.
+          </p>
+        )}
         <p className="detail-footnote">
           Generator health: event loop lag p99 <span className="figure">{formatMilliseconds(detail.result.workerHealth.eventLoopLagP99Ms)}</span>, largest send delay{' '}
           <span className="figure">{formatMilliseconds(detail.result.workerHealth.maxScheduleDeviationMs)}</span>.
