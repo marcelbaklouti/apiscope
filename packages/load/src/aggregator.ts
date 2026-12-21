@@ -25,6 +25,10 @@ function toMilliseconds(microseconds: number): number {
   return microseconds / 1000
 }
 
+function percentileInMilliseconds(histogram: Pick<Histogram, 'getValueAtPercentile' | 'maxValue'>, percentile: number): number {
+  return toMilliseconds(Math.min(histogram.getValueAtPercentile(percentile), histogram.maxValue))
+}
+
 export class RunAggregator {
   private readonly histogram = createHistogram()
   private readonly targetHistograms: Histogram[]
@@ -97,13 +101,13 @@ export class RunAggregator {
     return {
       totalRequests: this.totalRequests,
       errorCount: this.errorCount,
-      latencyP95: this.totalRequests === 0 ? 0 : toMilliseconds(this.histogram.getValueAtPercentile(95))
+      latencyP95: this.totalRequests === 0 ? 0 : percentileInMilliseconds(this.histogram, 95)
     }
   }
 
   finish(input: { aborted: boolean; degraded: boolean; durationMs: number }): LoadRunResult {
     const percentile = (value: number): number =>
-      this.totalRequests === 0 ? 0 : toMilliseconds(this.histogram.getValueAtPercentile(value))
+      this.totalRequests === 0 ? 0 : percentileInMilliseconds(this.histogram, value)
     const targetRps =
       this.scenario.model.kind === 'open'
         ? this.scenario.model.phases.reduce((sum, phase) => sum + phase.rps * phase.durationMs, 0) /
@@ -135,7 +139,7 @@ export class RunAggregator {
         const errorCount = this.targetErrorCounts[index] ?? 0
         const targetHistogram = this.targetHistograms[index]
         const targetPercentile = (value: number): number =>
-          count === 0 || targetHistogram === undefined ? 0 : toMilliseconds(targetHistogram.getValueAtPercentile(value))
+          count === 0 || targetHistogram === undefined ? 0 : percentileInMilliseconds(targetHistogram, value)
         return {
           label: target.label ?? `${target.method} ${target.path}`,
           count,

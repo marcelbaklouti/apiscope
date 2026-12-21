@@ -41,6 +41,13 @@ describe('RunAggregator', () => {
     expect(result.perTarget[1]?.p99).toBeGreaterThan(0)
   })
 
+  it('never reports a percentile above the slowest request', () => {
+    const aggregator = new RunAggregator(scenario, 'run3run3run3run3')
+    aggregator.addSamples(samples(Array.from({ length: 500 }, (unused, index) => 20_000 + index / 17), 0))
+    const { latency, perTarget } = aggregator.finish({ aborted: false, degraded: false, durationMs: 1000 })
+    expect(latency.p999).toBeLessThanOrEqual(latency.max)
+    expect(perTarget[0]?.p99).toBeLessThanOrEqual(latency.max)
+  })
 
   it('aggregates latency percentiles, statuses and per-target breakdowns', () => {
     const aggregator = new RunAggregator(scenario, 'run1run1run1run1')
