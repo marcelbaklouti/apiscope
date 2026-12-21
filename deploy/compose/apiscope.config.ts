@@ -18,6 +18,9 @@ export default {
       users: [{ username: 'env:APISCOPE_DASHBOARD_USER', passwordHash: 'env:APISCOPE_DASHBOARD_PASSWORD_HASH', displayName: 'admin' }]
     },
     liveTransport: { mode: 'valkey', url: 'env:APISCOPE_VALKEY_URL' },
+    trustedProxies: ['172.30.46.10'],
+    tlsTerminatedUpstream: true,
+    metricsToken: 'env:APISCOPE_METRICS_TOKEN',
     sampling: { mode: 'tail', baseProbability: 0.1 }
   }
 }

@@ -1,6 +1,30 @@
 name: apiscope
 
 services:
+  proxy:
+    image: caddy:2
+    depends_on:
+      - collector
+    environment:
+      APISCOPE_DOMAIN: ${APISCOPE_DOMAIN:-localhost}
+      APISCOPE_TLS_ISSUER: ${APISCOPE_TLS_ISSUER:-internal}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "443:443"
+    networks:
+      edge:
+        ipv4_address: 172.30.46.10
+
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
     environment:
@@ -13,15 +37,21 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - storage
 
   valkey:
     image: valkey/valkey:8
-    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    environment:
+      REDISCLI_AUTH: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env, generate it with openssl rand -hex 32}
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--requirepass", "${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env, generate it with openssl rand -hex 32}"]
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - storage
 
   collector:
     image: apiscope/collector:latest
@@ -34,11 +64,12 @@ services:
       APISCOPE_CLICKHOUSE_URL: http://clickhouse:8123
       APISCOPE_CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       APISCOPE_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env, generate it with openssl rand -hex 32}
-      APISCOPE_VALKEY_URL: valkey://valkey:6379
+      APISCOPE_VALKEY_URL: valkey://:${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env, generate it with openssl rand -hex 32}@valkey:6379
       APISCOPE_SESSION_SECRET: ${APISCOPE_SESSION_SECRET:?set APISCOPE_SESSION_SECRET in .env to at least 32 random bytes, generate it with openssl rand -hex 32}
       APISCOPE_DASHBOARD_USER: ${APISCOPE_DASHBOARD_USER}
       APISCOPE_DASHBOARD_PASSWORD_HASH: ${APISCOPE_DASHBOARD_PASSWORD_HASH:?set APISCOPE_DASHBOARD_PASSWORD_HASH in .env to an argon2id hash, see README.md}
       APISCOPE_INGEST_TOKEN_WEB: ${APISCOPE_INGEST_TOKEN_WEB:?set APISCOPE_INGEST_TOKEN_WEB in .env, generate it with openssl rand -hex 32}
+      APISCOPE_METRICS_TOKEN: ${APISCOPE_METRICS_TOKEN:?set APISCOPE_METRICS_TOKEN in .env, generate it with openssl rand -hex 32}
     user: "65532:65532"
     read_only: true
     tmpfs:
@@ -51,7 +82,21 @@ services:
       - ./apiscope.config.ts:/app/apiscope.config.ts:ro
     command: ["/app/dist/cli.js", "serve", "--config", "/app/apiscope.config.ts"]
     ports:
-      - "4620:4620"
+      - "127.0.0.1:4620:4620"
+    networks:
+      - edge
+      - storage
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.46.0/24
+          ip_range: 172.30.46.128/25
+  storage:
+    internal: true
 
 volumes:
   clickhouse-data:
+  caddy-data:
+  caddy-config:

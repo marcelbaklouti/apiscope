@@ -1,0 +1,51 @@
+{{- if (.Values.networkPolicy).enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "apiscope.fullname" . }}
+  labels:
+    {{- include "apiscope.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "apiscope.labels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+      {{- with .Values.networkPolicy.collector.from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.networkPolicy.valkey.enabled }}
+{{- if not .Values.networkPolicy.valkey.podLabels }}
+{{- fail "networkPolicy.valkey.podLabels is required: set the labels of the Valkey pods in this namespace, or set networkPolicy.valkey.enabled=false if Valkey runs elsewhere" }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "apiscope.fullname" . }}-valkey
+  labels:
+    {{- include "apiscope.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml .Values.networkPolicy.valkey.podLabels | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.valkey.port }}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "apiscope.labels" . | nindent 14 }}
+        {{- with .Values.networkPolicy.valkey.additionalFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}
+{{- end }}

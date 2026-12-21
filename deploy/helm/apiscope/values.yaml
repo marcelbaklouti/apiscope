@@ -42,10 +42,17 @@ service:
   type: ClusterIP
   port: 4620
 
+tlsTerminatedUpstream: false
+
+trustedProxies: []
+
 ingress:
   enabled: false
   className: ""
   host: apiscope.example.com
+  allowInsecure: false
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
   tls:
     enabled: false
     secretName: apiscope-tls
@@ -56,7 +63,18 @@ clickhouse:
   retentionDays: 30
 
 valkey:
-  url: valkey://valkey:6379
+  url: ""
+  allowInsecure: false
+
+networkPolicy:
+  enabled: false
+  collector:
+    from: []
+  valkey:
+    enabled: true
+    podLabels: {}
+    port: 6379
+    additionalFrom: []
 
 resources:
   requests:
@@ -70,6 +88,8 @@ secrets:
   clickhouseUser: apiscope
   clickhousePassword: ""
   sessionSecret: ""
+  liveEventSecret: ""
+  metricsToken: ""
   dashboardUser: admin
   dashboardPasswordHash: ""
   ingestTokens: {}

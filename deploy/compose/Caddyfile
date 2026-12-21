@@ -1,0 +1,10 @@
+{
+	default_sni {$APISCOPE_DOMAIN:localhost}
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+{$APISCOPE_DOMAIN:localhost} {
+	tls {$APISCOPE_TLS_ISSUER:internal}
+	reverse_proxy collector:4620
+}

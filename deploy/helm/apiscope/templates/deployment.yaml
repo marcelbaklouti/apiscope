@@ -15,6 +15,9 @@ spec:
     metadata:
       labels:
         {{- include "apiscope.labels" . | nindent 8 }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
       securityContext:
@@ -34,8 +37,6 @@ spec:
           env:
             - name: APISCOPE_CLICKHOUSE_URL
               value: {{ .Values.clickhouse.url | quote }}
-            - name: APISCOPE_VALKEY_URL
-              value: {{ .Values.valkey.url | quote }}
           volumeMounts:
             - name: config
               mountPath: /etc/apiscope

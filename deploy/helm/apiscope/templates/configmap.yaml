@@ -33,7 +33,22 @@ data:
           sessionSecret: 'env:APISCOPE_SESSION_SECRET',
           users: [{ username: 'env:APISCOPE_DASHBOARD_USER', passwordHash: 'env:APISCOPE_DASHBOARD_PASSWORD_HASH', displayName: 'admin' }]
         },
-        liveTransport: { mode: 'valkey', url: {{ printf "%s" .Values.valkey.url | quote }} },
+        liveTransport: {
+          mode: 'valkey',
+          {{- if .Values.secrets.liveEventSecret }}
+          secret: 'env:APISCOPE_LIVE_SECRET',
+          {{- end }}
+          url: 'env:APISCOPE_VALKEY_URL'
+        },
+        {{- if or .Values.tlsTerminatedUpstream (and .Values.ingress.enabled .Values.ingress.tls.enabled) }}
+        tlsTerminatedUpstream: true,
+        {{- end }}
+        {{- with .Values.trustedProxies }}
+        trustedProxies: {{ toJson . }},
+        {{- end }}
+        {{- if .Values.secrets.metricsToken }}
+        metricsToken: 'env:APISCOPE_METRICS_TOKEN',
+        {{- end }}
         sampling: { mode: 'tail', baseProbability: 0.1 }
       }
     }
