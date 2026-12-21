@@ -64,7 +64,7 @@ interface DashboardState {
   setInsights(response: InsightsResponse): void
   setInsightsLoading(loading: boolean): void
   setInsightsError(error: string | null): void
-  dismissFinding(ruleId: string, routePattern: string | undefined): void
+  dismissFinding(key: string): void
   restoreDismissed(): void
   addSpans(spans: Span[], childSpans: Child[]): void
   setRoutes(appName: string, routes: RouteEntry[]): void
@@ -108,9 +108,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   setInsights: (response) => set({ insights: response, insightsError: null, insightsLoading: false }),
   setInsightsLoading: (loading) => set({ insightsLoading: loading }),
   setInsightsError: (error) => set({ insightsError: error, insightsLoading: false }),
-  dismissFinding: (ruleId, routePattern) =>
+  dismissFinding: (key) =>
     set((state) => {
-      const key = `${ruleId}::${routePattern ?? ''}`
       return state.insightsDismissed.includes(key)
         ? state
         : { insightsDismissed: [...state.insightsDismissed, key] }

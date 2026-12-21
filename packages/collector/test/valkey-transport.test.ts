@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ValkeyContainer, type StartedValkeyContainer } from '@testcontainers/valkey'
+import { GlideClient } from '@valkey/valkey-glide'
 import { createValkeyLiveTransport, valkeyConnectionFromUrl } from '../src/live/valkey-transport'
 import type { LiveTransport } from '../src/live/live-transport'
 
@@ -63,17 +64,23 @@ describe('valkey connection url', () => {
   })
 })
 
-describe.skipIf(process.env.APISCOPE_SKIP_CONTAINERS === 'true')('valkey live transport', () => {
-  let container: StartedValkeyContainer
+const externalValkeyUrl = process.env.APISCOPE_VALKEY_URL
+
+describe.skipIf(externalValkeyUrl === undefined && process.env.APISCOPE_SKIP_CONTAINERS === 'true')('valkey live transport', () => {
+  let container: StartedValkeyContainer | undefined
   let url = ''
 
   beforeAll(async () => {
+    if (externalValkeyUrl !== undefined) {
+      url = externalValkeyUrl
+      return
+    }
     container = await new ValkeyContainer('valkey/valkey:8').start()
     url = container.getConnectionUrl()
   }, 120000)
 
   afterAll(async () => {
-    await container.stop()
+    await container?.stop()
   })
 
   it('delivers events published on one instance to subscribers on another', async () => {
@@ -86,6 +93,31 @@ describe.skipIf(process.env.APISCOPE_SKIP_CONTAINERS === 'true')('valkey live tr
     await vi.waitFor(() => expect(received).toContainEqual({ type: 'dropped', appName: 'web', droppedCount: 3 }), { timeout: 5000 })
     await publisher.close()
     await subscriber.close()
+  }, 30000)
+
+  it('ignores forged and malformed messages from other clients of the channel', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const channel = `apiscope:forged:${Date.now()}`
+    const secret = '4f1c2b3a5d6e7f8091a2b3c4d5e6f708'
+    const forger = await GlideClient.createClient(valkeyConnectionFromUrl(url))
+    const replica = await createValkeyLiveTransport({ url, channel, secret })
+    const subscriber = await createValkeyLiveTransport({ url, channel, secret })
+    const unsignedSubscriber = await createValkeyLiveTransport({ url, channel })
+    const received: unknown[] = []
+    const receivedUnsigned: unknown[] = []
+    subscriber.subscribe((event) => received.push(event))
+    unsignedSubscriber.subscribe((event) => receivedUnsigned.push(event))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await forger.publish(JSON.stringify({ type: 'spans-cleared' }), channel)
+    await forger.publish(JSON.stringify({ type: 'app-connected', app: null }), channel)
+    await forger.publish('null', channel)
+    replica.publish({ type: 'dropped', appName: 'web', droppedCount: 3 })
+    await vi.waitFor(() => expect(received).toEqual([{ type: 'dropped', appName: 'web', droppedCount: 3 }]), { timeout: 5000 })
+    expect(receivedUnsigned).toEqual([{ type: 'spans-cleared' }])
+    expect(warn).toHaveBeenCalledTimes(3)
+    warn.mockRestore()
+    forger.close()
+    await Promise.all([replica.close(), subscriber.close(), unsignedSubscriber.close()])
   }, 30000)
 })
 

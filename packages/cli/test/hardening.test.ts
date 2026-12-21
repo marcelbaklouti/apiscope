@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -32,6 +32,26 @@ describe('local data directory', () => {
     prepareDataDirectory(dataDirectory)
     expect(statSync(dataDirectory).mode & 0o777).toBe(0o700)
     expect(readFileSync(join(dataDirectory, '.gitignore'), 'utf8')).toBe('*\n')
+  })
+})
+
+describe('config loading', () => {
+  it('leaves no transpiled copy of the config in a shared cache directory', async () => {
+    const sharedTemporaryDirectory = mkdtempSync(join(tmpdir(), 'apiscope-shared-tmp-'))
+    const marker = `marker-${Date.now()}`
+    const configPath = writeConfig(`const marker: string = '${marker}'\nexport default { collector: { allowedHosts: [marker] } }\n`)
+    const previous = process.env.TMPDIR
+    process.env.TMPDIR = sharedTemporaryDirectory
+    try {
+      expect((await loadConfig(configPath)).collector?.allowedHosts).toEqual([marker])
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = previous
+    }
+    expect(readdirSync(sharedTemporaryDirectory)).toEqual([])
+    const packageCache = join(import.meta.dirname, '../node_modules/.cache/jiti')
+    const cachedSources = existsSync(packageCache) ? readdirSync(packageCache).map((name) => readFileSync(join(packageCache, name), 'utf8')) : []
+    expect(cachedSources.some((source) => source.includes(marker))).toBe(false)
   })
 })
 

@@ -28,7 +28,7 @@ export function CommandPalette() {
       go('System CPU profile', 'capture a flame graph', '/system/profile'),
       { label: 'Settings', detail: 'theme, glow, editor, config', run: openSettings }
     ]
-    const routeCommands = routes.map((route) => go(`${route.method} ${route.pattern}`, route.appName, routeDetailPath(route.method, route.pattern)))
+    const routeCommands = routes.map((route) => go(`${route.method} ${route.pattern}`, route.appName, routeDetailPath(route.method, route.pattern, route.appName)))
     const lowered = query.toLowerCase()
     return [...areas, ...routeCommands].filter((command) => `${command.label} ${command.detail}`.toLowerCase().includes(lowered))
   }, [routes, query, navigate, openSettings])

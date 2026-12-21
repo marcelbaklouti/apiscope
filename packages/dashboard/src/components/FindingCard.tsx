@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { routeDetailPath } from '../lib/router'
 import type { Finding } from '../lib/types'
 
 export interface FindingCardProps {
   finding: Finding
   rank: number
   expanded: boolean
+  showApp: boolean
   onToggle(): void
   onDismiss(): void
 }
@@ -47,14 +49,14 @@ function evidenceHref(finding: Finding): string {
     const method = /^([A-Z]+) /.exec(finding.title)?.[1]
     const pattern = finding.scope.routePattern
     return method !== undefined && pattern !== undefined
-      ? `#/routes/${encodeURIComponent(method)}/${encodeURIComponent(pattern)}`
+      ? `#${routeDetailPath(method, pattern, finding.scope.appName)}`
       : '#/routes'
   }
   return `#${target}`
 }
 
 export function FindingCard(props: FindingCardProps): ReactNode {
-  const { finding, rank, expanded, onToggle, onDismiss } = props
+  const { finding, rank, expanded, showApp, onToggle, onDismiss } = props
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -91,6 +93,7 @@ export function FindingCard(props: FindingCardProps): ReactNode {
           {finding.title}
         </h3>
         {routeLabel !== null && !finding.title.includes(routeLabel) && <p className="finding-route path">{routeLabel}</p>}
+        {showApp && finding.scope.appName !== undefined && <p className="finding-route">In {finding.scope.appName}</p>}
         <p className="finding-impact" data-testid="finding-impact">
           {finding.impact.humanized}
         </p>

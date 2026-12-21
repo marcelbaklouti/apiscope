@@ -48,6 +48,7 @@ export interface SpanDetail {
 }
 
 export interface RouteStatsEntry {
+  appName: string
   routePattern: string | null
   method: string
   count: number

@@ -92,6 +92,13 @@ describe('loadConfig', () => {
     expect(config.otlp?.ingest?.grpcPort).toBe(4317)
   })
 
+  it('keeps additional redacted query parameters for otlp ingest and names an invalid entry', async () => {
+    const config = await loadConfig(writeConfig(`export default { otlp: { ingest: { http: true, additionalRedactedQueryParams: ['customer_ref'] } } }`))
+    expect(config.otlp?.ingest?.additionalRedactedQueryParams).toEqual(['customer_ref'])
+    const invalid = writeConfig(`export default { otlp: { ingest: { additionalRedactedQueryParams: ['ok', 42] } } }`)
+    await expect(loadConfig(invalid)).rejects.toThrow(/otlp\.ingest\.additionalRedactedQueryParams\[1\]/)
+  })
+
   it('reports the exact path for an invalid otlp export protocol', async () => {
     const configPath = writeConfig(`
       export default {

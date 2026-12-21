@@ -63,7 +63,7 @@ export function isValidTrustedProxyEntry(entry: string): boolean {
 const allowedEmailSchema = z.string().trim().regex(emailPattern, 'must be an email address such as alice@example.com')
 const allowedDomainSchema = z.string().trim().regex(domainPattern, 'must be a domain name such as example.com')
 const allowedSubjectSchema = z.string().min(1, 'must not be empty')
-const trustedProxySchema = z
+export const trustedProxySchema = z
   .string()
   .refine(isValidTrustedProxyEntry, 'must be an IP address or CIDR range such as 10.0.0.0/8 or fd00::/8 (IPv4 or IPv6)')
 

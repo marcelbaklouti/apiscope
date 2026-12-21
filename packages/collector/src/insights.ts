@@ -1,7 +1,7 @@
 import {
   analyze,
+  rankFindings,
   resolveAdvisorConfig,
-  type AdvisorApp,
   type AdvisorConfigInput,
   type AdvisorContext,
   type AdvisorRouteStats,
@@ -35,33 +35,40 @@ function mostCommonFramework(spans: RequestSpan[]): string {
   return best
 }
 
-export async function buildAdvisorContext(store: SpanStore, config: ResolvedAdvisorConfig): Promise<AdvisorContext> {
-  const spans = await store.recentSpans(INSIGHTS_RECENT_SPAN_WINDOW)
-  const childrenByParent = await store.childSpansByParentIds(spans.map((span) => span.id))
-  const childSpans: ChildSpan[] = []
-  for (const span of spans) {
-    const children = childrenByParent.get(span.id)
-    if (children !== undefined) for (const child of children) childSpans.push(child)
+export async function buildAdvisorContexts(store: SpanStore, config: ResolvedAdvisorConfig): Promise<AdvisorContext[]> {
+  const spansByApp = await store.recentSpansByApp(INSIGHTS_RECENT_SPAN_WINDOW)
+  const childrenByParent = await store.childSpansByParentIds([...spansByApp.values()].flatMap((spans) => spans.map((span) => span.id)))
+  const routeStatsByApp = new Map<string, AdvisorRouteStats[]>()
+  for (const { appName, ...stats } of await store.routeStats()) {
+    const appStats = routeStatsByApp.get(appName)
+    if (appStats === undefined) routeStatsByApp.set(appName, [stats])
+    else appStats.push(stats)
   }
-  const rawStats = await store.routeStats()
-  const routeStats: AdvisorRouteStats[] = rawStats.map((stats) => ({
-    routePattern: stats.routePattern,
-    method: stats.method,
-    count: stats.count,
-    errorCount: stats.errorCount,
-    p50: stats.p50,
-    p95: stats.p95,
-    p99: stats.p99
-  }))
-  const registry = await store.listRoutes()
-  const appNames = new Set(registry.map((entry) => entry.appName))
-  const apps: AdvisorApp[] = [...appNames].map((name) => ({ name, framework: mostCommonFramework(spans) }))
-  if (apps.length === 0 && spans.length > 0) apps.push({ name: 'app', framework: mostCommonFramework(spans) })
-  return { spans, childSpans, routeStats, apps, config }
+  return [...new Set([...spansByApp.keys(), ...routeStatsByApp.keys()])].map((appName) => {
+    const spans = spansByApp.get(appName) ?? []
+    const childSpans: ChildSpan[] = []
+    for (const spanId of new Set(spans.map((span) => span.id))) {
+      const children = childrenByParent.get(spanId)
+      if (children !== undefined) for (const child of children) childSpans.push(child)
+    }
+    return { spans, childSpans, routeStats: routeStatsByApp.get(appName) ?? [], apps: [{ name: appName, framework: mostCommonFramework(spans) }], config }
+  })
 }
 
 export async function computeInsights(store: SpanStore, config: ResolvedAdvisorConfig): Promise<AnalyzeResult & { windowSampleSize: number }> {
-  const context = await buildAdvisorContext(store, config)
-  const result = analyze(context)
-  return { ...result, windowSampleSize: context.spans.length }
+  const contexts = await buildAdvisorContexts(store, config)
+  if (contexts.length === 0) {
+    return { ...analyze({ spans: [], childSpans: [], routeStats: [], apps: [], config }), windowSampleSize: 0 }
+  }
+  const results = contexts.map((context) => ({ appName: context.apps[0]?.name ?? '', result: analyze(context) }))
+  const windowSampleSize = contexts.reduce((total, context) => total + context.spans.length, 0)
+  const findings = results.flatMap(({ appName, result }) =>
+    result.findings.map((finding) => ({ ...finding, scope: { ...finding.scope, appName } }))
+  )
+  return {
+    findings: rankFindings(findings, windowSampleSize),
+    rulesRun: results[0]?.result.rulesRun ?? [],
+    insufficientData: results.every(({ result }) => result.insufficientData),
+    windowSampleSize
+  }
 }

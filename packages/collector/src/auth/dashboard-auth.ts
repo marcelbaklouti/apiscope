@@ -1,24 +1,36 @@
-import { randomBytes } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { hash as hashPassword, verify as verifyPassword } from 'argon2'
+import { verify as verifyPassword } from 'argon2'
 import { parseCookie, stringifySetCookie, type SetCookie } from 'cookie'
 import * as openidClient from 'openid-client'
+import { createInProcessSharedState, type SharedState } from '../live/shared-state'
+import { createClientAddressResolver } from './client-address'
 import { constantTimeEqual } from './constant-time'
-import { clientKeyForAddress, createLoginThrottle } from './login-throttle'
+import { createLoginThrottle } from './login-throttle'
 import { createOidcLoginStateCodec } from './oidc-login-state'
 import { createOidcAuthorizationPolicy, type OidcAuthorizationPolicyConfig } from './oidc-policy'
-import { createSessionCodec, type SessionCodec } from './session'
+import { assertArgon2Hashes, createDecoyHashSelector } from './password-hash'
+import { createSessionCodec, type SessionCodec, type VerifiedSession } from './session'
 import { createTrustedProxyMatcher } from './trusted-proxies'
+import { createVerificationGate, VerificationQueueFullError } from './verification-gate'
 
 export interface DashboardIdentity {
   subject: string
   displayName: string
 }
 
+export interface DashboardSession {
+  identity: DashboardIdentity
+  sessionId: string
+  expiresAt: number
+}
+
 type RouteHandler = (request: IncomingMessage, response: ServerResponse, url: URL) => Promise<void>
 
 export interface DashboardAuthenticator {
   authenticate(request: IncomingMessage): Promise<DashboardIdentity | null>
+  resolveSession?(request: IncomingMessage): Promise<DashboardSession | null>
+  onSessionRevoked?(listener: (sessionId: string) => void): () => void
   routes: Map<string, RouteHandler>
   requiresLoginRedirect: boolean
   readonly mode: DashboardAuthConfig['mode']
@@ -38,13 +50,18 @@ export type DashboardAuthConfig =
 
 export interface LoginThrottleSettings {
   maxFailures?: number
+  maxFailuresPerUsernameNetwork?: number
   windowMs?: number
   maxTrackedClients?: number
+  maxConcurrentVerifications?: number
+  maxQueuedVerifications?: number
 }
 
 export interface DashboardAuthenticatorOptions {
   oidcDiscovery?: openidClient.DiscoveryRequestOptions
   loginThrottle?: LoginThrottleSettings
+  sharedState?: SharedState
+  trustedProxies?: readonly string[]
 }
 
 const sessionCookieName = 'apiscope_session'
@@ -53,17 +70,13 @@ const oidcLoginCookieName = 'apiscope_oidc'
 const oidcLoginCookiePath = '/auth'
 const oidcLoginTtlSeconds = 10 * 60
 export const maxLoginBodyBytes = 8 * 1024
-const defaultLoginThrottle = { maxFailures: 10, windowMs: 15 * 60 * 1000, maxTrackedClients: 10_000 }
-
-let dummyPasswordHash: Promise<string> | undefined
-
-function dummyPasswordHashOnce(): Promise<string> {
-  dummyPasswordHash ??= hashPassword(randomBytes(32).toString('base64url')).catch((error: unknown) => {
-    dummyPasswordHash = undefined
-    throw error
-  })
-  return dummyPasswordHash
-}
+const defaultMaxFailures = 10
+const usernameNetworkFailureFactor = 3
+const countersPerClient = 3
+const defaultFailureWindowMs = 15 * 60 * 1000
+const defaultMaxConcurrentVerifications = 2
+const defaultMaxQueuedVerifications = 32
+const verificationQueueRetryAfterSeconds = 2
 
 function headerValue(request: IncomingMessage, name: string): string | null {
   const value = request.headers[name]
@@ -114,6 +127,7 @@ function readBodyWithinLimit(request: IncomingMessage, limitBytes: number): Prom
   const declaredLength = Number(headerValue(request, 'content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > limitBytes) return Promise.resolve({ kind: 'too-large' })
   if (request.readableEnded) return Promise.resolve({ kind: 'complete', body: Buffer.alloc(0) })
+  if (request.destroyed) return Promise.reject(new Error('the client disconnected before sending the full body'))
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let receivedBytes = 0
@@ -121,6 +135,7 @@ function readBodyWithinLimit(request: IncomingMessage, limitBytes: number): Prom
       request.off('data', onData)
       request.off('end', onEnd)
       request.off('error', onError)
+      request.off('close', onClose)
     }
     function onData(chunk: Buffer): void {
       receivedBytes += chunk.length
@@ -140,9 +155,14 @@ function readBodyWithinLimit(request: IncomingMessage, limitBytes: number): Prom
       stopListening()
       reject(error)
     }
+    function onClose(): void {
+      stopListening()
+      reject(new Error('the client disconnected before sending the full body'))
+    }
     request.on('data', onData)
     request.on('end', onEnd)
     request.on('error', onError)
+    request.on('close', onClose)
   })
 }
 
@@ -156,18 +176,50 @@ function parseJsonObject(body: Buffer): Record<string, unknown> | null {
   }
 }
 
-function sessionAuthenticate(codec: SessionCodec): (request: IncomingMessage) => Promise<DashboardIdentity | null> {
-  return async (request) => {
-    const token = readCookie(request, sessionCookieName)
-    if (token === null) return null
-    return codec.verify(token)
-  }
+interface SessionManager {
+  authenticate(request: IncomingMessage): Promise<DashboardIdentity | null>
+  resolveSession(request: IncomingMessage): Promise<DashboardSession | null>
+  onSessionRevoked(listener: (sessionId: string) => void): () => void
+  logout: RouteHandler
 }
 
-function createLogoutRoute(): RouteHandler {
-  return async (request, response) => {
-    clearSessionCookie(response)
-    sendJsonResponse(response, 200, { ok: true })
+function createSessionManager(codec: SessionCodec, sharedState: SharedState, isStillAuthorized: (session: VerifiedSession) => boolean): SessionManager {
+  const revocationListeners = new Set<(sessionId: string) => void>()
+  const revocationKey = (sessionId: string): string => `session:revoked:${sessionId}`
+
+  async function verifiedSession(request: IncomingMessage): Promise<VerifiedSession | null> {
+    const token = readCookie(request, sessionCookieName)
+    if (token === null) return null
+    const session = await codec.verify(token)
+    if (session === null || !isStillAuthorized(session)) return null
+    return (await sharedState.hasMarker(revocationKey(session.sessionId))) ? null : session
+  }
+
+  async function resolveSession(request: IncomingMessage): Promise<DashboardSession | null> {
+    const session = await verifiedSession(request)
+    if (session === null) return null
+    const { subject, displayName, sessionId, expiresAt } = session
+    return { identity: { subject, displayName }, sessionId, expiresAt }
+  }
+
+  return {
+    resolveSession,
+    async authenticate(request) {
+      return (await resolveSession(request))?.identity ?? null
+    },
+    onSessionRevoked(listener) {
+      revocationListeners.add(listener)
+      return () => revocationListeners.delete(listener)
+    },
+    async logout(request, response) {
+      const session = await verifiedSession(request)
+      if (session !== null) {
+        await sharedState.setMarker(revocationKey(session.sessionId), Math.max(1, session.expiresAt - Date.now()))
+        for (const listener of revocationListeners) listener(session.sessionId)
+      }
+      clearSessionCookie(response)
+      sendJsonResponse(response, 200, { ok: true })
+    }
   }
 }
 
@@ -189,54 +241,121 @@ function createProxyAuthenticator(config: Extract<DashboardAuthConfig, { mode: '
   }
 }
 
+export function passwordCredentialVersion(sessionSecret: string, user: Pick<PasswordUser, 'username' | 'passwordHash'>): string {
+  return createHmac('sha256', sessionSecret).update(`credential\n${user.username}\n${user.passwordHash}`, 'utf8').digest('base64url')
+}
+
 function createPasswordAuthenticator(
   config: Extract<DashboardAuthConfig, { mode: 'password' }>,
   options: DashboardAuthenticatorOptions
 ): DashboardAuthenticator {
   const codec = createSessionCodec(new TextEncoder().encode(config.sessionSecret))
-  const throttle = createLoginThrottle({ ...defaultLoginThrottle, ...options.loginThrottle })
+  const passwordHashes = config.users.map((user) => user.passwordHash)
+  assertArgon2Hashes(passwordHashes)
+  const decoyHashFor = createDecoyHashSelector(passwordHashes, config.sessionSecret)
+  const settings = options.loginThrottle ?? {}
+  const sharedState =
+    options.sharedState ??
+    createInProcessSharedState(settings.maxTrackedClients === undefined ? {} : { maxCounters: settings.maxTrackedClients * countersPerClient })
+  const maxFailures = settings.maxFailures ?? defaultMaxFailures
+  const throttle = createLoginThrottle({
+    sharedState,
+    maxFailures,
+    maxFailuresPerUsernameNetwork: settings.maxFailuresPerUsernameNetwork ?? maxFailures * usernameNetworkFailureFactor,
+    windowMs: settings.windowMs ?? defaultFailureWindowMs
+  })
+  const verificationGate = createVerificationGate({
+    maxConcurrent: settings.maxConcurrentVerifications ?? defaultMaxConcurrentVerifications,
+    maxQueued: settings.maxQueuedVerifications ?? defaultMaxQueuedVerifications
+  })
+  const trustedProxies = options.trustedProxies ?? []
+  const clientAddressOf = createClientAddressResolver(trustedProxies)
   const usersByName = new Map(config.users.map((user) => [user.username, user]))
+  const credentialVersions = new Map([...usersByName.values()].map((user) => [user.username, passwordCredentialVersion(config.sessionSecret, user)]))
+  const sessions = createSessionManager(codec, sharedState, (session) => {
+    const currentVersion = credentialVersions.get(session.subject)
+    if (session.mode !== 'password' || currentVersion === undefined || session.credentialVersion === undefined) return false
+    return constantTimeEqual(currentVersion, session.credentialVersion)
+  })
   const routes = new Map<string, RouteHandler>()
+  let proxyHintLogged = false
+
+  function hintAtMissingTrustedProxies(request: IncomingMessage): void {
+    if (proxyHintLogged || trustedProxies.length > 0 || request.headers['x-forwarded-for'] === undefined) return
+    proxyHintLogged = true
+    console.warn(
+      'apiscope: a login arrived with an X-Forwarded-For header, but production.trustedProxies is not set; behind a reverse proxy every user shares one login throttle until the proxy addresses are listed there'
+    )
+  }
+
+  function sendTooManyAttempts(response: ServerResponse, retryAfterSeconds: number): void {
+    sendJsonResponse(response, 429, { error: 'too-many-attempts' }, { 'retry-after': String(retryAfterSeconds) })
+  }
 
   routes.set('POST /auth/login', async (request, response) => {
-    const clientKey = clientKeyForAddress(request.socket.remoteAddress)
-    const retryAfterSeconds = throttle.retryAfterSeconds(clientKey)
-    if (retryAfterSeconds !== null) {
-      sendJsonResponse(response, 429, { error: 'too-many-attempts' }, { 'retry-after': String(retryAfterSeconds) })
-      return
-    }
     if (!isJsonContentType(request)) {
       sendJsonResponse(response, 415, { error: 'unsupported-media-type', expected: 'application/json' })
       return
     }
-    const bodyResult = await readBodyWithinLimit(request, maxLoginBodyBytes)
-    if (bodyResult.kind === 'too-large') {
-      sendJsonResponse(response, 413, { error: 'payload-too-large', limitBytes: maxLoginBodyBytes }, { connection: 'close' })
+    hintAtMissingTrustedProxies(request)
+    const admission = await throttle.admit(clientAddressOf(request))
+    if (!admission.admitted) {
+      sendTooManyAttempts(response, admission.retryAfterSeconds)
       return
     }
-    const body = parseJsonObject(bodyResult.body)
-    if (body === null) {
-      sendJsonResponse(response, 400, { error: 'invalid-request' })
-      return
+    const { attempt } = admission
+    try {
+      const bodyResult = await readBodyWithinLimit(request, maxLoginBodyBytes)
+      if (bodyResult.kind === 'too-large') {
+        sendJsonResponse(response, 413, { error: 'payload-too-large', limitBytes: maxLoginBodyBytes }, { connection: 'close' })
+        return
+      }
+      const body = parseJsonObject(bodyResult.body)
+      if (body === null) {
+        sendJsonResponse(response, 400, { error: 'invalid-request' })
+        return
+      }
+      const username = typeof body['username'] === 'string' ? body['username'] : ''
+      const password = typeof body['password'] === 'string' ? body['password'] : ''
+      const retryAfterSeconds = await attempt.claimUsername(username)
+      if (retryAfterSeconds !== null) {
+        sendTooManyAttempts(response, retryAfterSeconds)
+        return
+      }
+      const user = usersByName.get(username)
+      const hashToVerify = user?.passwordHash ?? decoyHashFor(username)
+      const passwordMatches = await verificationGate.run(() => verifyPassword(hashToVerify, password).catch(() => false))
+      if (user === undefined || !passwordMatches) {
+        attempt.fail()
+        sendJsonResponse(response, 401, { error: 'invalid-credentials' })
+        return
+      }
+      await attempt.succeed()
+      const token = await codec.issue(
+        {
+          subject: user.username,
+          displayName: user.displayName ?? user.username,
+          mode: 'password',
+          credentialVersion: passwordCredentialVersion(config.sessionSecret, user)
+        },
+        sessionTtlSeconds
+      )
+      setSessionCookie(response, token)
+      sendJsonResponse(response, 200, { ok: true })
+    } catch (error) {
+      if (!(error instanceof VerificationQueueFullError)) throw error
+      sendJsonResponse(response, 503, { error: 'login-busy' }, { 'retry-after': String(verificationQueueRetryAfterSeconds) })
+    } finally {
+      await attempt.release()
     }
-    const username = typeof body['username'] === 'string' ? body['username'] : ''
-    const password = typeof body['password'] === 'string' ? body['password'] : ''
-    const user = usersByName.get(username)
-    const hashToVerify = user?.passwordHash ?? (await dummyPasswordHashOnce())
-    const passwordMatches = await verifyPassword(hashToVerify, password).catch(() => false)
-    if (user === undefined || !passwordMatches) {
-      throttle.recordFailure(clientKey)
-      sendJsonResponse(response, 401, { error: 'invalid-credentials' })
-      return
-    }
-    throttle.reset(clientKey)
-    const token = await codec.issue({ subject: user.username, displayName: user.displayName ?? user.username }, sessionTtlSeconds)
-    setSessionCookie(response, token)
-    sendJsonResponse(response, 200, { ok: true })
   })
-  routes.set('POST /auth/logout', createLogoutRoute())
+  routes.set('POST /auth/logout', sessions.logout)
 
-  return { authenticate: sessionAuthenticate(codec), routes, requiresLoginRedirect: true, mode: 'password' }
+  return { ...sessionMethods(sessions), routes, requiresLoginRedirect: true, mode: 'password' }
+}
+
+function sessionMethods(sessions: SessionManager): Required<Pick<DashboardAuthenticator, 'authenticate' | 'resolveSession' | 'onSessionRevoked'>> {
+  return { authenticate: sessions.authenticate, resolveSession: sessions.resolveSession, onSessionRevoked: sessions.onSessionRevoked }
 }
 
 function displayNameFromClaims(claims: openidClient.IDToken, subject: string): string {
@@ -252,6 +371,10 @@ async function createOidcAuthenticator(
   const sessionSecret = new TextEncoder().encode(config.sessionSecret)
   const codec = createSessionCodec(sessionSecret)
   const policy = createOidcAuthorizationPolicy(config)
+  const sessions = createSessionManager(codec, options.sharedState ?? createInProcessSharedState(), (session) => {
+    if (session.mode !== 'oidc') return false
+    return policy.admits({ sub: session.subject, email: session.verifiedEmail, email_verified: session.verifiedEmail !== undefined })
+  })
   const loginStateCodec = createOidcLoginStateCodec(sessionSecret)
   const redirectUrl = new URL(config.redirectUri)
   const loginCookieSecure = redirectUrl.protocol === 'https:'
@@ -313,15 +436,24 @@ async function createOidcAuthenticator(
       sendTextResponse(response, 403, 'access denied; this account is not allowed to use this dashboard')
       return
     }
-    const token = await codec.issue({ subject: claims.sub, displayName: displayNameFromClaims(claims, claims.sub) }, sessionTtlSeconds)
+    const verifiedEmail = claims['email_verified'] === true && typeof claims['email'] === 'string' ? claims['email'] : null
+    const token = await codec.issue(
+      {
+        subject: claims.sub,
+        displayName: displayNameFromClaims(claims, claims.sub),
+        mode: 'oidc',
+        ...(verifiedEmail === null ? {} : { verifiedEmail })
+      },
+      sessionTtlSeconds
+    )
     setSessionCookie(response, token)
     response.writeHead(302, { location: '/', 'cache-control': 'no-store' })
     response.end()
   })
 
-  routes.set('POST /auth/logout', createLogoutRoute())
+  routes.set('POST /auth/logout', sessions.logout)
 
-  return { authenticate: sessionAuthenticate(codec), routes, requiresLoginRedirect: true, mode: 'oidc' }
+  return { ...sessionMethods(sessions), routes, requiresLoginRedirect: true, mode: 'oidc' }
 }
 
 export async function createDashboardAuthenticator(

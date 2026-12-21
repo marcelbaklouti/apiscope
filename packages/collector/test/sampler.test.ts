@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RequestSpan } from '@apiscope/core'
+import { RouteWindows } from '../src/sampling/route-windows'
 import { createKeepAllSampler, createTailSampler } from '../src/sampling/sampler'
 
 function span(overrides: Partial<RequestSpan>): RequestSpan {
@@ -50,5 +51,46 @@ describe('createTailSampler', () => {
     const dropSampler = createTailSampler({ baseProbability: 0.5, random: () => 0.9 })
     for (let index = 0; index < 200; index += 1) dropSampler.keep(span({ timing: { start: 0, ttfb: null, duration: 10 } }))
     expect(dropSampler.keep(span({ timing: { start: 0, ttfb: null, duration: 10 } }))).toBe(false)
+  })
+
+  it('judges unmatched paths of one method against a single shared baseline', () => {
+    const sampler = createTailSampler({ baseProbability: 0, random: () => 0.99 })
+    const unmatched = (index: number, duration: number) =>
+      span({ routePattern: null, actualPath: `/x?n=${index}`, timing: { start: 0, ttfb: null, duration } })
+    for (let index = 0; index < 200; index += 1) sampler.keep(unmatched(index, 10))
+    expect(sampler.keep(unmatched(1000, 5000))).toBe(true)
+    expect(sampler.keep(unmatched(1001, 10))).toBe(false)
+  })
+
+  it('does not let one app move the outlier threshold of another app', () => {
+    const sampler = createTailSampler({ baseProbability: 0, random: () => 0.99 })
+    for (let index = 0; index < 200; index += 1) sampler.keep(span({}), 'billing')
+    for (let index = 0; index < 1000; index += 1) sampler.keep(span({ timing: { start: 0, ttfb: null, duration: 1e308 } }), 'shop')
+    expect(sampler.keep(span({ timing: { start: 0, ttfb: null, duration: 5000 } }), 'billing')).toBe(true)
+  })
+})
+
+describe('RouteWindows', () => {
+  it('bounds the windows of one app without touching other apps', () => {
+    const windows = new RouteWindows({ windowSize: 500, maxWindowsPerApp: 50, maxWindows: 1000 })
+    const quiet = windows.windowFor('quiet', 'GET /health')
+    windows.observe(quiet, 12)
+    for (let index = 0; index < 10_000; index += 1) windows.observe(windows.windowFor('busy', `GET /generated/${index}`), 1)
+    expect(windows.size).toBe(51)
+    expect(windows.windowFor('quiet', 'GET /health').durations).toEqual([12])
+  })
+
+  it('bounds the windows of all apps together', () => {
+    const windows = new RouteWindows({ windowSize: 500, maxWindowsPerApp: 50, maxWindows: 1000 })
+    for (let index = 0; index < 10_000; index += 1) windows.windowFor(`app-${index}`, 'GET /')
+    expect(windows.size).toBe(1000)
+  })
+
+  it('grows a window only as samples arrive and then reuses the oldest slot', () => {
+    const windows = new RouteWindows({ windowSize: 3 })
+    const window = windows.windowFor('app', 'GET /')
+    expect(window.durations).toHaveLength(0)
+    for (const duration of [1, 2, 3, 4]) windows.observe(window, duration)
+    expect(window.durations).toEqual([4, 2, 3])
   })
 })

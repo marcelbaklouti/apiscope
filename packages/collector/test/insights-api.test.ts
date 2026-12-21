@@ -36,7 +36,7 @@ describe('GET /api/insights', () => {
     collector = createCollector({ dbPath: ':memory:', port: 0 })
     const { port } = await collector.listen()
     await seed(collector)
-    const recentSpansSpy = vi.spyOn(collector.store, 'recentSpans')
+    const recentSpansSpy = vi.spyOn(collector.store, 'recentSpansByApp')
     const insightsUrl = `http://127.0.0.1:${port}/api/insights`
     const first = (await (await fetch(insightsUrl)).json()) as { windowSampleSize: number }
     const second = (await (await fetch(insightsUrl)).json()) as { windowSampleSize: number }
@@ -108,6 +108,31 @@ describe('GET /api/insights', () => {
     expect(body.findings.some((finding) => finding.ruleId === 'slow-route')).toBe(true)
   })
 
+  it('attributes findings to the app that caused them when apps share a route', async () => {
+    collector = createCollector({ dbPath: ':memory:', port: 0 })
+    const { port } = await collector.listen()
+    const spanOf = (id: string, statusCode: number) => ({
+      id,
+      traceId: 'a'.repeat(32),
+      method: 'GET',
+      routePattern: '/shared',
+      actualPath: '/shared',
+      statusCode,
+      timing: { start: Date.now(), ttfb: 1, duration: 5 },
+      framework: statusCode === 500 ? 'hono' : 'express',
+      runtime: 'node' as const
+    })
+    await collector.store.insertBatch('healthy', { spans: Array.from({ length: 60 }, (unused, index) => spanOf(`healthy-${index}`, 200)), childSpans: [] })
+    await collector.store.insertBatch('failing', { spans: Array.from({ length: 60 }, (unused, index) => spanOf(`failing-${index}`, 500)), childSpans: [] })
+    const body = (await (await fetch(`http://127.0.0.1:${port}/api/insights`)).json()) as {
+      windowSampleSize: number
+      findings: Array<{ ruleId: string; scope: { appName?: string }; fix: { framework: string } }>
+    }
+    const hotspots = body.findings.filter((finding) => finding.ruleId === 'error-hotspot')
+    expect(hotspots.map((finding) => [finding.scope.appName, finding.fix.framework])).toEqual([['failing', 'hono']])
+    expect(body.windowSampleSize).toBe(120)
+  })
+
   it('degrades to an empty analysis when the store throws', async () => {
     const throwingStore = {
       recoveredFromCorruption: false,
@@ -115,6 +140,7 @@ describe('GET /api/insights', () => {
       async replaceRoutes() {},
       async listRoutes() { return [] },
       async recentSpans() { return [] },
+      async recentSpansByApp() { return new Map() },
       async spansByLoadRun() { return [] },
       async searchSpans() { return [] },
       async clearSpans() {},

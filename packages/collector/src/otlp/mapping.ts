@@ -1,4 +1,5 @@
-import { normalizeSpanId, normalizeTraceId, type ChildSpan, type RequestSpan, type Runtime } from '@apiscope/core'
+import { buildActualPath, buildCapturedUrl, normalizeSpanId, normalizeTraceId, type ChildSpan, type RequestSpan, type Runtime } from '@apiscope/core'
+import { ExportRequestTally, MAX_ATTRIBUTES_PER_LIST, OtlpValidationError } from './limits'
 
 export interface OtlpAnyValue {
   stringValue?: string
@@ -40,12 +41,7 @@ export interface OtlpExportTraceServiceRequest {
 
 const scopeName = 'apiscope'
 
-export class OtlpValidationError extends Error {
-  constructor(path: string, problem: string) {
-    super(`${path} ${problem}`)
-    this.name = 'OtlpValidationError'
-  }
-}
+export { OtlpValidationError }
 
 type UnknownRecord = Record<string, unknown>
 
@@ -53,6 +49,8 @@ const unsignedDecimalPattern = /^\d{1,20}$/
 const signedDecimalPattern = /^-?\d{1,20}$/
 const highestSpanKind = 5
 const highestStatusCode = 2
+const highestHttpStatusCode = 999
+const scannedNameLength = 4096
 const traceIdByteLength = 16
 const spanIdByteLength = 8
 const knownRuntimes: ReadonlySet<string> = new Set<Runtime>(['node', 'bun', 'deno', 'edge'])
@@ -146,8 +144,10 @@ function anyValueFrom(value: unknown, path: string): OtlpAnyValue {
   return anyValue
 }
 
-function attributesFrom(value: unknown, path: string): OtlpKeyValue[] {
-  return optionalArray(value, path).map((entry, index) => {
+function attributesFrom(value: unknown, path: string, tally: ExportRequestTally): OtlpKeyValue[] {
+  const retained = optionalArray(value, path).slice(0, MAX_ATTRIBUTES_PER_LIST)
+  tally.countAttributes(retained.length)
+  return retained.map((entry, index) => {
     const entryPath = `${path}[${index}]`
     const record = requireRecord(entry, entryPath)
     const key = record['key']
@@ -164,7 +164,7 @@ function statusFrom(value: unknown, path: string): OtlpSpan['status'] {
   return message === undefined ? { code } : { code, message }
 }
 
-function spanFrom(value: unknown, path: string): OtlpSpan {
+function spanFrom(value: unknown, path: string, tally: ExportRequestTally): OtlpSpan {
   const record = requireRecord(value, path)
   const parentSpanId = identifierHex(record['parentSpanId'], `${path}.parentSpanId`, spanIdByteLength)
   const status = statusFrom(record['status'], `${path}.status`)
@@ -176,27 +176,29 @@ function spanFrom(value: unknown, path: string): OtlpSpan {
     kind: optionalInteger(record['kind'], `${path}.kind`, highestSpanKind),
     startTimeUnixNano: unixNanoString(record['startTimeUnixNano'], `${path}.startTimeUnixNano`),
     endTimeUnixNano: unixNanoString(record['endTimeUnixNano'], `${path}.endTimeUnixNano`),
-    attributes: attributesFrom(record['attributes'], `${path}.attributes`),
+    attributes: attributesFrom(record['attributes'], `${path}.attributes`, tally),
     ...(status === undefined ? {} : { status })
   }
 }
 
-function scopeSpansFrom(value: unknown, path: string): OtlpScopeSpans {
+function scopeSpansFrom(value: unknown, path: string, tally: ExportRequestTally): OtlpScopeSpans {
   const record = requireRecord(value, path)
   const scopeRecord = optionalRecord(record['scope'], `${path}.scope`)
   const version = optionalString(scopeRecord['version'], `${path}.scope.version`)
   const scope = { name: optionalString(scopeRecord['name'], `${path}.scope.name`) ?? '', ...(version === undefined ? {} : { version }) }
-  return { scope, spans: optionalArray(record['spans'], `${path}.spans`).map((span, index) => spanFrom(span, `${path}.spans[${index}]`)) }
+  const spans = optionalArray(record['spans'], `${path}.spans`)
+  tally.countSpans(spans.length)
+  return { scope, spans: spans.map((span, index) => spanFrom(span, `${path}.spans[${index}]`, tally)) }
 }
 
-function resourceSpansFrom(value: unknown, path: string): OtlpResourceSpans {
+function resourceSpansFrom(value: unknown, path: string, tally: ExportRequestTally): OtlpResourceSpans {
   const record = requireRecord(value, path)
   const resource = optionalRecord(record['resource'], `${path}.resource`)
+  const scopeSpans = optionalArray(record['scopeSpans'], `${path}.scopeSpans`)
+  tally.countScopeSpans(scopeSpans.length)
   return {
-    resource: { attributes: attributesFrom(resource['attributes'], `${path}.resource.attributes`) },
-    scopeSpans: optionalArray(record['scopeSpans'], `${path}.scopeSpans`).map((scopeSpans, index) =>
-      scopeSpansFrom(scopeSpans, `${path}.scopeSpans[${index}]`)
-    )
+    resource: { attributes: attributesFrom(resource['attributes'], `${path}.resource.attributes`, tally) },
+    scopeSpans: scopeSpans.map((entry, index) => scopeSpansFrom(entry, `${path}.scopeSpans[${index}]`, tally))
   }
 }
 
@@ -204,7 +206,9 @@ export function validateOtlpExportRequest(input: unknown): OtlpExportTraceServic
   const record = requireRecord(input, 'export request')
   const resourceSpans = record['resourceSpans']
   if (!Array.isArray(resourceSpans)) throw new OtlpValidationError('resourceSpans', 'must be an array')
-  return { resourceSpans: resourceSpans.map((entry, index) => resourceSpansFrom(entry, `resourceSpans[${index}]`)) }
+  const tally = new ExportRequestTally()
+  tally.countResourceSpans(resourceSpans.length)
+  return { resourceSpans: resourceSpans.map((entry, index) => resourceSpansFrom(entry, `resourceSpans[${index}]`, tally)) }
 }
 
 function resourceServiceName(resourceSpans: OtlpResourceSpans, fallback: string): string {
@@ -350,7 +354,25 @@ export function spansToExportRequest(
   }
 }
 
-export function exportRequestToSpans(request: OtlpExportTraceServiceRequest): {
+function statusCodeFrom(attributes: OtlpKeyValue[]): number | null {
+  const statusCode = findInt(attributes, 'http.response.status_code', 'http.status_code')
+  return statusCode !== undefined && Number.isInteger(statusCode) && statusCode >= 0 && statusCode <= highestHttpStatusCode ? statusCode : null
+}
+
+function redactedSpanName(name: string, redactedParams: string[]): string {
+  return name
+    .slice(0, scannedNameLength)
+    .split(' ')
+    .map((part) => buildCapturedUrl(part, redactedParams))
+    .join(' ')
+}
+
+function requestPath(span: OtlpSpan, redactedParams: string[]): string {
+  const target = findString(span.attributes, 'url.path', 'http.target', 'http.url')
+  return target === undefined ? redactedSpanName(span.name, redactedParams) : buildActualPath(target, redactedParams)
+}
+
+export function exportRequestToSpans(request: OtlpExportTraceServiceRequest, additionalRedactedQueryParams: string[] = []): {
   spans: RequestSpan[]
   childSpans: ChildSpan[]
 } {
@@ -363,9 +385,10 @@ export function exportRequestToSpans(request: OtlpExportTraceServiceRequest): {
         const durationMillis = Math.max(0, nanoToMillis(otlpSpan.endTimeUnixNano) - startMillis)
         if (otlpSpan.kind === 2 || otlpSpan.kind === 5) {
           const method = findString(otlpSpan.attributes, 'http.request.method', 'http.method') ?? 'GET'
-          const routePattern = findString(otlpSpan.attributes, 'http.route') ?? null
-          const path = findString(otlpSpan.attributes, 'url.path', 'http.target', 'http.url') ?? otlpSpan.name
-          const statusCode = findInt(otlpSpan.attributes, 'http.response.status_code', 'http.status_code') ?? 0
+          const route = findString(otlpSpan.attributes, 'http.route')
+          const routePattern = route === undefined ? null : buildCapturedUrl(route, additionalRedactedQueryParams)
+          const path = requestPath(otlpSpan, additionalRedactedQueryParams)
+          const statusCode = statusCodeFrom(otlpSpan.attributes) ?? 0
           const requestSpan: RequestSpan = {
             id: otlpSpan.spanId,
             traceId: otlpSpan.traceId,
@@ -405,8 +428,12 @@ export function exportRequestToSpans(request: OtlpExportTraceServiceRequest): {
             })
           } else {
             const method = findString(otlpSpan.attributes, 'http.request.method', 'http.method') ?? 'GET'
-            const url = findString(otlpSpan.attributes, 'url.full', 'url.path') ?? otlpSpan.name
-            const statusCode = findInt(otlpSpan.attributes, 'http.response.status_code', 'http.status_code') ?? null
+            const capturedUrl = findString(otlpSpan.attributes, 'url.full', 'url.path')
+            const url =
+              capturedUrl === undefined
+                ? redactedSpanName(otlpSpan.name, additionalRedactedQueryParams)
+                : buildCapturedUrl(capturedUrl, additionalRedactedQueryParams)
+            const statusCode = statusCodeFrom(otlpSpan.attributes)
             childSpans.push({
               id: otlpSpan.spanId,
               parentSpanId: otlpSpan.parentSpanId ?? '',

@@ -56,6 +56,12 @@ export function describeErrors(result: LoadRunResult): string | null {
   return `errors: ${parts.join(', ')}${statusList}; set expectStatus on a target when non-2xx/3xx responses are intended`
 }
 
+export function describeDroppedRequests(result: LoadRunResult): string | null {
+  const dropped = result.droppedRequests ?? 0
+  if (dropped === 0) return null
+  return `${dropped} scheduled ${dropped === 1 ? 'request was' : 'requests were'} not sent because the target or the load generator could not keep up; latencies cover only the requests that were sent`
+}
+
 export function renderTerminalReport(input: CiReportInput): string {
   const lines: string[] = []
   for (const scenario of input.scenarios) {
@@ -65,6 +71,8 @@ export function renderTerminalReport(input: CiReportInput): string {
     )
     const errorBreakdown = describeErrors(scenario.result)
     if (errorBreakdown !== null) lines.push(`  ${errorBreakdown}`)
+    const droppedNote = describeDroppedRequests(scenario.result)
+    if (droppedNote !== null) lines.push(`  ${droppedNote}`)
     for (const check of allChecks(scenario)) {
       lines.push(`  ${check.passed ? 'PASS' : 'FAIL'}  ${check.name}  actual ${check.actual}  limit ${check.limit}`)
     }
@@ -115,6 +123,11 @@ export function renderMarkdownReport(input: CiReportInput): string {
     })
     .filter((note): note is string => note !== null)
   if (errorNotes.length > 0) lines.push('', '### Errors', '', ...errorNotes)
+  const droppedNotes = input.scenarios.flatMap((scenario) => {
+    const description = describeDroppedRequests(scenario.result)
+    return description === null ? [] : [`- **${escapeMarkdownCell(scenario.name)}** ${description}`]
+  })
+  if (droppedNotes.length > 0) lines.push('', '### Load not applied', '', ...droppedNotes)
   const drift = input.routeDrift
   if (drift !== null && (drift.added.length > 0 || drift.removed.length > 0)) {
     lines.push('', '### Route drift', '')

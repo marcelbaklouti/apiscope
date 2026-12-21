@@ -44,8 +44,9 @@ export function useHashRoute(): { path: string; segments: string[]; navigate(pat
   }
 }
 
-export function routeDetailPath(method: string, pattern: string): string {
-  return `/routes/${encodeURIComponent(method)}/${encodeURIComponent(pattern)}`
+export function routeDetailPath(method: string, pattern: string, appName?: string): string {
+  const path = `/routes/${encodeURIComponent(method)}/${encodeURIComponent(pattern)}`
+  return appName === undefined ? path : `${path}/${encodeURIComponent(appName)}`
 }
 
 export function Link(

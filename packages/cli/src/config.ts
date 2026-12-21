@@ -2,7 +2,7 @@ import { createJiti } from 'jiti'
 import { z } from 'zod'
 import type { StorageConfig } from '@apiscope/collector'
 import type { LoadAssertions, LoadScenario } from '@apiscope/load'
-import { dashboardAuthSchema, type DashboardAuthProductionConfig } from './dashboard-auth-config'
+import { dashboardAuthSchema, trustedProxySchema, type DashboardAuthProductionConfig } from './dashboard-auth-config'
 
 const targetSchema = z.object({
   method: z.string(),
@@ -87,12 +87,15 @@ const productionSchema = z
       ])
       .optional(),
     dashboardAuth: dashboardAuthSchema.optional(),
+    trustedProxies: z.array(trustedProxySchema).optional(),
+    metricsToken: z.string().min(1).optional(),
+    tlsTerminatedUpstream: z.boolean().optional(),
     tls: z.object({ key: z.string(), cert: z.string(), ca: z.string().optional(), requestCert: z.boolean().optional() }).optional(),
     allowInsecure: z.boolean().optional(),
     liveTransport: z
       .discriminatedUnion('mode', [
         z.object({ mode: z.literal('memory') }),
-        z.object({ mode: z.literal('valkey'), url: z.string(), channel: z.string().optional() })
+        z.object({ mode: z.literal('valkey'), url: z.string(), channel: z.string().optional(), secret: z.string().min(1).optional() })
       ])
       .optional(),
     sampling: z
@@ -125,7 +128,8 @@ const otlpSchema = z
         http: z.boolean().optional(),
         grpc: z.boolean().optional(),
         grpcPort: z.number().int().positive().optional(),
-        appName: z.string().optional()
+        appName: z.string().optional(),
+        additionalRedactedQueryParams: z.array(z.string().min(1)).optional()
       })
       .optional()
   })
@@ -217,13 +221,16 @@ export type IngestAuthConfig = { mode: 'none' } | { mode: 'token'; tokens: Array
 
 export type { DashboardAuthProductionConfig }
 
-export type LiveTransportConfig = { mode: 'memory' } | { mode: 'valkey'; url: string; channel?: string }
+export type LiveTransportConfig = { mode: 'memory' } | { mode: 'valkey'; url: string; channel?: string; secret?: string }
 
 export type SamplingConfig = { mode: 'keep-all' | 'tail'; baseProbability?: number; outlierQuantile?: number }
 
 export interface ProductionConfig {
   ingestAuth?: IngestAuthConfig
   dashboardAuth?: DashboardAuthProductionConfig
+  trustedProxies?: string[]
+  metricsToken?: string
+  tlsTerminatedUpstream?: boolean
   tls?: { key: string; cert: string; ca?: string; requestCert?: boolean }
   allowInsecure?: boolean
   liveTransport?: LiveTransportConfig
@@ -244,6 +251,7 @@ export interface OtlpIngestConfigInput {
   grpc?: boolean
   grpcPort?: number
   appName?: string
+  additionalRedactedQueryParams?: string[]
 }
 
 export interface OtlpConfig {
@@ -327,7 +335,7 @@ export function formatIssuePath(path: Array<string | number>): string {
 }
 
 export async function loadConfig(configPath: string): Promise<ApiscopeConfig> {
-  const jiti = createJiti(import.meta.url)
+  const jiti = createJiti(import.meta.url, { fsCache: false })
   const moduleNamespace = (await jiti.import(configPath)) as Record<string, unknown>
   if (!('default' in moduleNamespace)) {
     throw new ConfigError(`config at ${configPath} has no default export`)

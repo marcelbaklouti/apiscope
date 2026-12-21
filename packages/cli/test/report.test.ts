@@ -4,6 +4,7 @@ import {
   renderGithubAnnotations,
   renderJUnitReport,
   renderJsonReport,
+  renderMarkdownReport,
   renderTerminalReport,
   reportHasFailures,
   type CiReportInput
@@ -109,5 +110,19 @@ describe('renderGithubAnnotations', () => {
     expect(renderGithubAnnotations(input)).toEqual([
       '::error title=apiscope::smoke: p99MaxMs failed (88 > 80)'
     ])
+  })
+})
+
+describe('requests a load run could not send', () => {
+  const overloaded: CiReportInput = { ...input, scenarios: input.scenarios.map((scenario) => ({ ...scenario, result: { ...scenario.result, droppedRequests: 40 } })) }
+
+  it('are named in the terminal and markdown reports', () => {
+    expect(renderTerminalReport(overloaded)).toContain('40 scheduled requests were not sent')
+    expect(renderMarkdownReport(overloaded)).toContain('40 scheduled requests were not sent')
+  })
+
+  it('are not mentioned when every request was sent', () => {
+    expect(renderTerminalReport(input)).not.toContain('not sent')
+    expect(renderMarkdownReport(input)).not.toContain('not sent')
   })
 })

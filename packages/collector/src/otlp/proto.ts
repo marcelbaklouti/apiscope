@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import protobuf, { type Root, type Type } from 'protobufjs'
+import { readExportRequest } from './export-request-reader'
 import { validateOtlpExportRequest, type OtlpExportTraceServiceRequest, type OtlpKeyValue, type OtlpResourceSpans, type OtlpScopeSpans, type OtlpSpan } from './mapping'
 
 function findProtoRootDirectory(startDirectory: string): string {
@@ -83,7 +84,5 @@ export function encodeExportRequest(request: OtlpExportTraceServiceRequest): Uin
 }
 
 export function decodeExportRequest(bytes: Uint8Array): OtlpExportTraceServiceRequest {
-  const type = exportRequestType()
-  const decoded = type.decode(bytes)
-  return validateOtlpExportRequest(type.toObject(decoded, { longs: String, enums: Number, bytes: Buffer, arrays: true }))
+  return validateOtlpExportRequest(readExportRequest(bytes))
 }

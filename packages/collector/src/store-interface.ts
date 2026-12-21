@@ -1,6 +1,7 @@
 import type { ChildSpan, RequestSpan, RouteRegistryEntry } from '@apiscope/core'
 
 export interface RouteStats {
+  appName: string
   routePattern: string | null
   method: string
   count: number
@@ -45,6 +46,7 @@ export interface SpanStore {
   replaceRoutes(appName: string, routes: RouteRegistryEntry[]): Promise<void>
   listRoutes(): Promise<Array<{ appName: string } & RouteRegistryEntry>>
   recentSpans(limit: number): Promise<RequestSpan[]>
+  recentSpansByApp(limit: number): Promise<Map<string, RequestSpan[]>>
   spansByLoadRun(loadRunId: string, limit: number): Promise<RequestSpan[]>
   searchSpans(filter: SpanFilter, limit: number): Promise<RequestSpan[]>
   clearSpans(): Promise<void>

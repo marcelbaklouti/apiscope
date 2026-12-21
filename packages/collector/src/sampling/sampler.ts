@@ -1,7 +1,8 @@
 import type { RequestSpan } from '@apiscope/core'
+import { RouteWindows } from './route-windows'
 
 export interface Sampler {
-  keep(span: RequestSpan): boolean
+  keep(span: RequestSpan, appName?: string): boolean
 }
 
 export function createKeepAllSampler(): Sampler {
@@ -15,14 +16,10 @@ export interface TailSamplerOptions {
   random?: () => number
 }
 
-interface RouteWindow {
-  durations: number[]
-  cursor: number
-  filled: boolean
-}
+const MIN_SAMPLES_FOR_OUTLIERS = 20
 
 function routeKey(span: RequestSpan): string {
-  return `${span.method} ${span.routePattern ?? span.actualPath}`
+  return span.routePattern === null ? span.method : `${span.method} ${span.routePattern}`
 }
 
 function quantileOf(values: number[], quantile: number): number {
@@ -34,37 +31,16 @@ function quantileOf(values: number[], quantile: number): number {
 
 export function createTailSampler(options: TailSamplerOptions): Sampler {
   const outlierQuantile = options.outlierQuantile ?? 0.95
-  const windowSize = options.windowSize ?? 500
   const random = options.random ?? Math.random
-  const windows = new Map<string, RouteWindow>()
-
-  const observe = (key: string, duration: number): void => {
-    let window = windows.get(key)
-    if (window === undefined) {
-      window = { durations: new Array<number>(windowSize), cursor: 0, filled: false }
-      windows.set(key, window)
-    }
-    window.durations[window.cursor] = duration
-    window.cursor = (window.cursor + 1) % windowSize
-    if (window.cursor === 0) window.filled = true
-  }
-
-  const currentSamples = (window: RouteWindow): number[] =>
-    window.filled ? window.durations : window.durations.slice(0, window.cursor)
+  const windows = new RouteWindows({ windowSize: options.windowSize ?? 500 })
 
   return {
-    keep(span) {
-      const key = routeKey(span)
-      const window = windows.get(key)
+    keep(span, appName = '') {
+      const window = windows.windowFor(appName, routeKey(span))
       const isError = span.statusCode >= 500 || span.error !== undefined
-      let isOutlier = false
-      if (!isError && window !== undefined) {
-        const samples = currentSamples(window)
-        if (samples.length >= 20) {
-          isOutlier = span.timing.duration > quantileOf(samples, outlierQuantile)
-        }
-      }
-      observe(key, span.timing.duration)
+      const isOutlier =
+        !isError && window.durations.length >= MIN_SAMPLES_FOR_OUTLIERS && span.timing.duration > quantileOf(window.durations, outlierQuantile)
+      windows.observe(window, span.timing.duration)
       if (isError || isOutlier) return true
       return random() < options.baseProbability
     }

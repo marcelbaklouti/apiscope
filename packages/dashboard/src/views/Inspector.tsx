@@ -374,9 +374,10 @@ interface FilterControlsProps {
   onChange: (patch: Partial<SpanQuery>) => void
   methods: string[]
   routePatterns: string[]
+  appNames: string[]
 }
 
-function FilterControls({ query, onChange, methods, routePatterns }: FilterControlsProps) {
+function FilterControls({ query, onChange, methods, routePatterns, appNames }: FilterControlsProps) {
   return (
     <div className="toolbar" data-testid="span-filters">
       <select aria-label="method filter" value={query.method ?? ''} onChange={(event) => onChange({ method: event.target.value })}>
@@ -391,6 +392,14 @@ function FilterControls({ query, onChange, methods, routePatterns }: FilterContr
           <option key={pattern}>{pattern}</option>
         ))}
       </select>
+      {(appNames.length > 1 || (query.app ?? '') !== '') && (
+        <select aria-label="app filter" value={query.app ?? ''} onChange={(event) => onChange({ app: event.target.value })}>
+          <option value="">All apps</option>
+          {appNames.map((appName) => (
+            <option key={appName}>{appName}</option>
+          ))}
+        </select>
+      )}
       <input
         aria-label="status filter"
         placeholder="status: 5xx, 404"
@@ -508,6 +517,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
     [liveSpans, routes]
   )
   const routePatterns = useMemo(() => [...new Set(routes.map((route) => route.pattern))].sort(), [routes])
+  const appNames = useMemo(() => [...new Set(routes.map((route) => route.appName))].sort(), [routes])
   const visibleSpans = spans.slice(0, VISIBLE_ROW_LIMIT)
 
   const inspectorPathFor = (nextSpanId: string): string =>
@@ -580,7 +590,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
             </a>
           </p>
         )}
-        <FilterControls query={filters} onChange={updateFilters} methods={methods} routePatterns={routePatterns} />
+        <FilterControls query={filters} onChange={updateFilters} methods={methods} routePatterns={routePatterns} appNames={appNames} />
         <div className="toolbar">
           <span className="list-count">
             {countLabel}, <span data-source={sourceLabel}>{sourceLabel}</span>

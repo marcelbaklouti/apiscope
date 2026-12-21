@@ -240,6 +240,10 @@ export function decodeWireMessage(raw: string): DecodeResult {
   } catch {
     return { ok: false, error: { kind: 'invalid-json' } }
   }
+  return decodeWireValue(parsed)
+}
+
+export function decodeWireValue(parsed: unknown): DecodeResult {
   if (!isRecord(parsed)) {
     return { ok: false, error: { kind: 'invalid-shape', issues: [{ path: '', expected: 'object' }] } }
   }

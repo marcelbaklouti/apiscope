@@ -11,7 +11,7 @@ const REFRESH_INTERVAL_MS = 4000
 const SEVERITY_RANK: Record<Finding['severity'], number> = { critical: 0, warning: 1, advisory: 2 }
 
 function findingKey(finding: Finding): string {
-  return `${finding.ruleId}::${finding.scope.routePattern ?? ''}`
+  return JSON.stringify([finding.ruleId, finding.scope.appName, finding.scope.routePattern])
 }
 
 function rankFindings(findings: Finding[]): Finding[] {
@@ -101,6 +101,8 @@ function Findings(): ReactNode {
     return rankFindings(insights.findings.filter((finding) => !dismissed.includes(findingKey(finding))))
   }, [insights, dismissed])
 
+  const showApp = new Set(insights?.findings.map((finding) => finding.scope.appName)).size > 1
+
   const toggle = (key: string) => {
     setExpandedKeys((current) => {
       const next = new Set(current)
@@ -177,10 +179,11 @@ function Findings(): ReactNode {
             <FindingCard
               key={key}
               finding={finding}
+              showApp={showApp}
               rank={index + 1}
               expanded={expandedKeys.has(key)}
               onToggle={() => toggle(key)}
-              onDismiss={() => dismissFinding(finding.ruleId, finding.scope.routePattern)}
+              onDismiss={() => dismissFinding(key)}
             />
           )
         })}

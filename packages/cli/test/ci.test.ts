@@ -1,10 +1,10 @@
 import { createServer, type Server } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { findingsAtOrAbove, runCi } from '../src/ci'
+import { findingsAtOrAbove, runCi, scenarioForStorage } from '../src/ci'
 import type { ApiscopeConfig } from '../src/config'
 
 let server: Server
@@ -191,6 +191,48 @@ describe('runCi', () => {
     const summary = readFileSync(summaryPath, 'utf8')
     expect(summary).toContain('## apiscope')
     expect(summary).toContain('| smoke |')
+  })
+})
+
+describe('captured data of a ci run', () => {
+  it('stays private during the run and is deleted afterwards', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const dataDirectory = join(cwd, '.apiscope')
+    let filesDuringRun: string[] = []
+    const run = await runCi({
+      config: configFor(baseUrl, {}),
+      cwd,
+      log: (line) => {
+        if (line.startsWith('running scenario')) filesDuringRun = readdirSync(dataDirectory)
+      }
+    })
+    expect(run.exitCode).toBe(0)
+    expect(filesDuringRun.some((name) => name.startsWith('ci-'))).toBe(true)
+    expect(statSync(dataDirectory).mode & 0o777).toBe(0o700)
+    expect(readdirSync(dataDirectory)).toEqual(['.gitignore'])
+  })
+
+  it('is deleted when the collector port is taken', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const run = await runCi({ config: configFor(baseUrl, { collectorPort: Number(new URL(baseUrl).port) }), cwd, log: () => {} })
+    expect(run.exitCode).toBe(2)
+    expect(run.reportText).toContain('ci.collectorPort')
+    expect(readdirSync(join(cwd, '.apiscope'))).toEqual(['.gitignore'])
+  })
+
+  it('stores scenarios without credentials or local module paths', () => {
+    const stored = scenarioForStorage({
+      name: 'smoke',
+      baseUrl: 'http://127.0.0.1:3000',
+      targets: [{ method: 'GET', path: '/work?token=hunter2', headers: { authorization: 'Bearer hunter2', accept: 'application/json' } }, { method: 'GET', path: '/plain' }],
+      model: { kind: 'closed', concurrency: 1, durationMs: 10 },
+      hooksModule: '/home/user/hooks.mjs'
+    })
+    expect(JSON.stringify(stored)).not.toMatch(/hunter2|hooks\.mjs/)
+    expect(stored.targets[0]?.headers?.accept).toBe('application/json')
+    expect(stored.targets[1]).toEqual({ method: 'GET', path: '/plain' })
   })
 })
 

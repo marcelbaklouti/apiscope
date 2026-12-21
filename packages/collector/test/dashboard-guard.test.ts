@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { createDashboardAuthenticator } from '../src/auth/dashboard-auth'
+import { createDashboardAuthenticator, passwordCredentialVersion } from '../src/auth/dashboard-auth'
 import { createSessionCodec } from '../src/auth/session'
 import { createCollector, type Collector } from '../src/index'
 
+const passwordHash = '$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHRzb21lc2FsdA$RdescudvJCsgt3ub+b7dWRWJTmaaJObG0RdescudvJA'
 let collector: Collector | undefined
 
 afterEach(async () => {
@@ -16,7 +17,7 @@ describe('dashboard guard', () => {
     const dashboardAuth = await createDashboardAuthenticator({
       mode: 'password',
       sessionSecret,
-      users: [{ username: 'u', passwordHash: 'unused', displayName: 'U' }]
+      users: [{ username: 'u', passwordHash, displayName: 'U' }]
     })
     collector = createCollector({ dbPath: ':memory:', port: 0, dashboardAuth })
     const { port } = await collector.listen()
@@ -29,7 +30,7 @@ describe('dashboard guard', () => {
     expect(session).toBe(200)
 
     const codec = createSessionCodec(new TextEncoder().encode(sessionSecret))
-    const token = await codec.issue({ subject: 'u', displayName: 'U' }, 3600)
+    const token = await codec.issue({ subject: 'u', displayName: 'U', mode: 'password', credentialVersion: passwordCredentialVersion(sessionSecret, { username: 'u', passwordHash }) }, 3600)
     const allowed = await fetch(`${base}/api/spans`, { headers: { cookie: `apiscope_session=${token}` } })
     expect(allowed.status).toBe(200)
 

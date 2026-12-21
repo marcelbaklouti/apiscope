@@ -123,6 +123,7 @@ describe('SqliteSpanStore', () => {
     const stats = await store.routeStats()
     expect(stats).toHaveLength(1)
     expect(stats[0]).toEqual({
+      appName: 'demo',
       routePattern: '/users/:id',
       method: 'GET',
       count: 10,

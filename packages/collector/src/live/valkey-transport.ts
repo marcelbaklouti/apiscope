@@ -1,5 +1,6 @@
 import { GlideClient, GlideClientConfiguration, type ServerCredentials } from '@valkey/valkey-glide'
 import type { LiveEvent } from '../live-events'
+import { createLiveEventCodec } from './event-codec'
 import type { LiveTransport } from './live-transport'
 
 export interface ValkeyConnection {
@@ -9,6 +10,7 @@ export interface ValkeyConnection {
   databaseId?: number
 }
 
+export const defaultValkeyChannel = 'apiscope:live'
 const defaultValkeyPort = 6379
 const tlsProtocols: ReadonlySet<string> = new Set(['valkeys:', 'rediss:'])
 const plaintextProtocols: ReadonlySet<string> = new Set(['valkey:', 'redis:'])
@@ -64,10 +66,20 @@ export function valkeyConnectionFromUrl(url: string): ValkeyConnection {
   }
 }
 
-export async function createValkeyLiveTransport(options: { url: string; channel?: string }): Promise<LiveTransport> {
-  const channel = options.channel ?? 'apiscope:live'
+export async function createValkeyLiveTransport(options: { url: string; channel?: string; secret?: string }): Promise<LiveTransport> {
+  const channel = options.channel ?? defaultValkeyChannel
+  const codec = createLiveEventCodec({ channel, ...(options.secret === undefined ? {} : { secret: options.secret }) })
   const connection = valkeyConnectionFromUrl(options.url)
   const listeners = new Set<(event: LiveEvent) => void>()
+  let rejectionReported = false
+
+  function reportRejectedEvent(): void {
+    if (rejectionReported) return
+    rejectionReported = true
+    console.warn(
+      `apiscope: ignored a message on the Valkey channel ${JSON.stringify(channel)} that is not a valid live event; every replica needs the same production.liveTransport.secret and a synchronised clock`
+    )
+  }
 
   const publisher = await GlideClient.createClient({ ...connection })
   const subscriber = await GlideClient.createClient({
@@ -78,8 +90,12 @@ export async function createValkeyLiveTransport(options: { url: string; channel?
       },
       callback: (message) => {
         const payload = typeof message.message === 'string' ? message.message : message.message.toString()
+        const event = codec.decode(payload)
+        if (event === null) {
+          reportRejectedEvent()
+          return
+        }
         try {
-          const event = JSON.parse(payload) as LiveEvent
           for (const listener of listeners) listener(event)
         } catch {}
       }
@@ -91,7 +107,7 @@ export async function createValkeyLiveTransport(options: { url: string; channel?
 
   return {
     publish(event) {
-      void publisher.publish(JSON.stringify(event), channel).catch(() => {})
+      void publisher.publish(codec.encode(event), channel).catch(() => {})
     },
     subscribe(listener) {
       listeners.add(listener)

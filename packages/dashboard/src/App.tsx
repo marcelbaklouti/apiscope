@@ -187,7 +187,8 @@ function AreaContent({ area, segments }: { area: Area; segments: string[] }): Re
   if (area === 'routes') {
     const method = segments[1] === undefined ? null : decodeURIComponent(segments[1])
     const pattern = segments[2] === undefined ? null : decodeURIComponent(segments[2])
-    return <Routes selectedMethod={method} selectedPattern={pattern} />
+    const appName = segments[3] === undefined ? null : decodeURIComponent(segments[3])
+    return <Routes selectedMethod={method} selectedPattern={pattern} selectedApp={appName} />
   }
   if (area === 'load') return segments[1] === undefined ? <LoadView /> : <Runs runId={segments[1]} />
   if (area === 'system') return <SystemView tab={segments[1] === 'profile' ? 'profile' : 'dependencies'} />

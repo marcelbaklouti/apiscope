@@ -3,9 +3,10 @@ import { dirname, resolve } from 'node:path'
 import type { RequestSpan } from '@apiscope/core'
 import { generateScenario, spansFromHar, type GeneratedScenario, type HarLog } from '@apiscope/load'
 import { resolveConfig } from './cli'
+import { collectorHttpUrl, rebuildGeneratedScenario } from './collector-scenario'
+import type { ApiscopeConfig } from './config'
 import { resolveStorage } from './storage'
 
-const localCollectorScenarioUrl = 'http://127.0.0.1:4620/api/scenario'
 const durationUnitMs: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000 }
 
 export function parseDurationMs(value: string): number {
@@ -16,25 +17,30 @@ export function parseDurationMs(value: string): number {
   return amount * (durationUnitMs[unit] ?? 1)
 }
 
-async function fetchFromRunningCollector(windowMs: number, baseUrl: string, shape: 'steady' | 'ramp'): Promise<GeneratedScenario | null> {
+async function fetchFromRunningCollector(
+  collectorUrl: string,
+  windowMs: number,
+  baseUrl: string,
+  shape: 'steady' | 'ramp'
+): Promise<GeneratedScenario | null> {
   const query = new URLSearchParams({ windowMs: String(windowMs), baseUrl, shape })
+  let answer: unknown
   try {
-    const response = await fetch(`${localCollectorScenarioUrl}?${query.toString()}`)
+    const response = await fetch(`${collectorUrl}/api/scenario?${query.toString()}`)
     if (!response.ok) return null
-    return (await response.json()) as GeneratedScenario
+    answer = await response.json()
   } catch {
     return null
   }
+  return rebuildGeneratedScenario(answer, baseUrl, collectorUrl)
 }
 
 async function generateFromConfiguredStore(
-  configPath: string | null,
-  cwd: string,
+  config: ApiscopeConfig,
   windowMs: number,
   baseUrl: string,
   shape: 'steady' | 'ramp'
 ): Promise<GeneratedScenario> {
-  const config = await resolveConfig(configPath, cwd)
   const store = await resolveStorage(config.collector?.storage)
   if (store === undefined) throw new Error('no collector is running and no collector.storage is configured')
   await store.init()
@@ -50,8 +56,18 @@ async function generateFromConfiguredStore(
 
 async function generateFromTraffic(input: GenerateScenarioCommandInput, cwd: string): Promise<GeneratedScenario> {
   const windowMs = parseDurationMs(input.window)
-  const fromCollector = await fetchFromRunningCollector(windowMs, input.baseUrl, input.shape)
-  return fromCollector ?? (await generateFromConfiguredStore(input.configPath, cwd, windowMs, input.baseUrl, input.shape))
+  let config: ApiscopeConfig = {}
+  let configFailure: { error: unknown } | null = null
+  try {
+    config = await resolveConfig(input.configPath, cwd)
+  } catch (error) {
+    if (input.configPath !== null) throw error
+    configFailure = { error }
+  }
+  const fromCollector = await fetchFromRunningCollector(collectorHttpUrl(config), windowMs, input.baseUrl, input.shape)
+  if (fromCollector !== null) return fromCollector
+  if (configFailure !== null) throw configFailure.error
+  return generateFromConfiguredStore(config, windowMs, input.baseUrl, input.shape)
 }
 
 export function scenarioConfigModule(generated: GeneratedScenario): string {
@@ -111,4 +127,10 @@ export async function generateScenarioCommand(input: GenerateScenarioCommandInpu
   mkdirSync(dirname(outPath), { recursive: true })
   writeFileSync(outPath, scenarioConfigModule(generated))
   console.log(`wrote ${outPath} (${generated.observed.totalRequests} requests observed, ${generated.scenario.targets.length} targets)`)
+  const omittedBodies = generated.omittedBodies ?? []
+  if (omittedBodies.length > 0) {
+    console.log(
+      `left out ${omittedBodies.length} request ${omittedBodies.length === 1 ? 'body' : 'bodies'} that may contain secrets: ${omittedBodies.join(', ')}; add a test body to those targets by hand if they need one`
+    )
+  }
 }

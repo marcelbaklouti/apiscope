@@ -51,15 +51,22 @@ describe('createSessionCodec', () => {
 
   it('round-trips claims and rejects tampering', async () => {
     const codec = createSessionCodec(secretBytes)
-    const token = await codec.issue({ subject: 'u1', displayName: 'User One' }, 3600)
-    expect(await codec.verify(token)).toEqual({ subject: 'u1', displayName: 'User One' })
+    const token = await codec.issue({ subject: 'u1', displayName: 'User One', mode: 'password', credentialVersion: 'v1' }, 3600)
+    expect(await codec.verify(token)).toEqual({
+      subject: 'u1',
+      displayName: 'User One',
+      mode: 'password',
+      credentialVersion: 'v1',
+      sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      expiresAt: expect.any(Number)
+    })
     expect(await codec.verify(`${token}tampered`)).toBeNull()
     expect(await codec.verify('not-a-jwt')).toBeNull()
   })
 
   it('signs with HS256 and sets issuer and audience', async () => {
     const codec = createSessionCodec(secretBytes)
-    const token = await codec.issue({ subject: 'u1', displayName: 'User One' }, 3600)
+    const token = await codec.issue({ subject: 'u1', displayName: 'User One', mode: 'password', credentialVersion: 'v1' }, 3600)
     expect(decodeProtectedHeader(token).alg).toBe('HS256')
     const payload = decodeJwt(token)
     expect(payload.iss).toBe(sessionIssuer)
@@ -98,6 +105,19 @@ describe('createSessionCodec', () => {
       .setSubject('mallory')
       .setIssuer(sessionIssuer)
       .setAudience('apiscope-oidc-login')
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(secretBytes)
+    expect(await codec.verify(token)).toBeNull()
+  })
+
+  it('rejects a session issued before session ids existed', async () => {
+    const codec = createSessionCodec(secretBytes)
+    const token = await new SignJWT({ displayName: 'User One' })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject('u1')
+      .setIssuer(sessionIssuer)
+      .setAudience(sessionAudience)
       .setIssuedAt()
       .setExpirationTime('1h')
       .sign(secretBytes)

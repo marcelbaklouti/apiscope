@@ -35,7 +35,7 @@ describe('createOidcLoginStateCodec', () => {
     const sessionCodec = createSessionCodec(secret)
     const sealed = await loginStateCodec.seal(loginState, 600)
     expect(await sessionCodec.verify(sealed)).toBeNull()
-    const sessionToken = await sessionCodec.issue({ subject: 's', displayName: 'S' }, 600)
+    const sessionToken = await sessionCodec.issue({ mode: 'oidc', subject: 's', displayName: 'S' }, 600)
     expect(await loginStateCodec.open(sessionToken)).toBeNull()
   })
 })

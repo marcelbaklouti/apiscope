@@ -1,13 +1,22 @@
+import { randomUUID } from 'node:crypto'
 import { SignJWT, jwtVerify } from 'jose'
 
 export interface SessionClaims {
   subject: string
   displayName: string
+  mode: 'password' | 'oidc'
+  credentialVersion?: string
+  verifiedEmail?: string
+}
+
+export interface VerifiedSession extends SessionClaims {
+  sessionId: string
+  expiresAt: number
 }
 
 export interface SessionCodec {
   issue(claims: SessionClaims, ttlSeconds: number): Promise<string>
-  verify(token: string): Promise<SessionClaims | null>
+  verify(token: string): Promise<VerifiedSession | null>
 }
 
 export const sessionIssuer = 'apiscope'
@@ -64,9 +73,11 @@ export function createSessionCodec(secret: Uint8Array): SessionCodec {
   assertStrongSessionSecret(new TextDecoder().decode(secret))
   return {
     async issue(claims, ttlSeconds) {
-      return new SignJWT({ displayName: claims.displayName })
+      const { subject, ...privateClaims } = claims
+      return new SignJWT({ ...privateClaims })
         .setProtectedHeader({ alg: sessionAlgorithm })
-        .setSubject(claims.subject)
+        .setJti(randomUUID())
+        .setSubject(subject)
         .setIssuer(sessionIssuer)
         .setAudience(sessionAudience)
         .setIssuedAt()
@@ -79,10 +90,20 @@ export function createSessionCodec(secret: Uint8Array): SessionCodec {
           algorithms: [sessionAlgorithm],
           issuer: sessionIssuer,
           audience: sessionAudience,
-          requiredClaims: ['sub', 'exp', 'iat']
+          requiredClaims: ['sub', 'exp', 'iat', 'jti']
         })
-        if (typeof payload.sub !== 'string' || typeof payload['displayName'] !== 'string') return null
-        return { subject: payload.sub, displayName: payload['displayName'] }
+        const { sub, jti, exp, displayName, mode, credentialVersion, verifiedEmail } = payload
+        if (typeof sub !== 'string' || typeof jti !== 'string' || typeof exp !== 'number' || typeof displayName !== 'string') return null
+        if (mode !== 'password' && mode !== 'oidc') return null
+        return {
+          subject: sub,
+          displayName,
+          mode,
+          sessionId: jti,
+          expiresAt: exp * 1000,
+          ...(typeof credentialVersion === 'string' ? { credentialVersion } : {}),
+          ...(typeof verifiedEmail === 'string' ? { verifiedEmail } : {})
+        }
       } catch {
         return null
       }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { PROTOCOL_VERSION, decodeWireMessage, encodeWireMessage, type FlameNode } from '@apiscope/core'
+import { ERROR_MESSAGE_MAX_BYTES, PROTOCOL_VERSION, decodeWireMessage, encodeWireMessage, type FlameNode, type ProfileResultMessage } from '@apiscope/core'
 
 export interface ProfileResult {
   ok: boolean
@@ -21,6 +21,14 @@ interface PendingRequest {
 }
 
 const PROFILE_TIMEOUT_MARGIN_MS = 5000
+const MAX_PROFILE_DURATION_MS = 60_000
+const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/
+
+export class ProfileBusyError extends Error {
+  constructor(appName: string) {
+    super(`a profile of app "${appName}" is already in progress; wait for it to finish`)
+  }
+}
 
 function newProfileRequestId(): string {
   return randomBytes(16).toString('hex')
@@ -53,22 +61,41 @@ export class ProfileChannelRegistry {
   handleInboundMessage(raw: string, socket: ProfileChannelSocket): boolean {
     const decoded = decodeWireMessage(raw)
     if (!decoded.ok || decoded.message.type !== 'profile-result') return false
-    const { requestId, ok, flamegraph, pprofBase64, error } = decoded.message
-    const pending = this.pendingRequests.get(requestId)
-    if (pending === undefined || pending.socket !== socket) return true
-    this.settle(requestId, pending)
-    const result: ProfileResult = { ok }
-    if (flamegraph !== undefined) result.flamegraph = flamegraph
-    if (pprofBase64 !== undefined) result.pprofBase64 = pprofBase64
-    if (error !== undefined) result.error = error
-    pending.resolve(result)
+    this.acceptResult(decoded.message, socket)
     return true
   }
 
-  requestProfile(appName: string, durationMs: number): Promise<ProfileResult> {
+  expectsResult(requestId: unknown, socket: ProfileChannelSocket): boolean {
+    return typeof requestId === 'string' && this.pendingRequests.get(requestId)?.socket === socket
+  }
+
+  acceptResult(message: ProfileResultMessage, socket: ProfileChannelSocket): void {
+    const { requestId, ok, flamegraph, pprofBase64, error } = message
+    const pending = this.pendingRequests.get(requestId)
+    if (pending === undefined || pending.socket !== socket) return
+    this.settle(requestId, pending)
+    if (pprofBase64 !== undefined && !base64Pattern.test(pprofBase64)) {
+      pending.resolve({ ok: false, error: 'the app returned a profile that is not valid base64' })
+      return
+    }
+    const result: ProfileResult = { ok }
+    if (flamegraph !== undefined) result.flamegraph = flamegraph
+    if (pprofBase64 !== undefined) result.pprofBase64 = pprofBase64
+    if (error !== undefined) result.error = error.slice(0, ERROR_MESSAGE_MAX_BYTES)
+    pending.resolve(result)
+  }
+
+  requestProfile(appName: string, requestedDurationMs: number): Promise<ProfileResult> {
+    if (!Number.isFinite(requestedDurationMs) || requestedDurationMs <= 0) {
+      return Promise.reject(new Error('durationMs must be a positive number'))
+    }
+    const durationMs = Math.min(requestedDurationMs, MAX_PROFILE_DURATION_MS)
     const socket = this.connectedApps.get(appName)
     if (socket === undefined) {
       return Promise.reject(new Error(`app "${appName}" is not connected`))
+    }
+    for (const pending of this.pendingRequests.values()) {
+      if (pending.appName === appName) return Promise.reject(new ProfileBusyError(appName))
     }
     const requestId = newProfileRequestId()
     return new Promise<ProfileResult>((resolve, reject) => {

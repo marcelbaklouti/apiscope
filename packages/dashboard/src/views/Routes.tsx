@@ -26,16 +26,17 @@ function useRouteStats(): RouteStatsEntry[] {
   return stats
 }
 
-function statsFor(stats: RouteStatsEntry[], method: string, pattern: string): RouteStatsEntry | undefined {
-  return stats.find((entry) => entry.method === method && entry.routePattern === pattern)
+function statsFor(stats: RouteStatsEntry[], appName: string | null, method: string, pattern: string): RouteStatsEntry | undefined {
+  return stats.find((entry) => entry.appName === appName && entry.method === method && entry.routePattern === pattern)
 }
 
 function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
   const spans = useDashboardStore((state) => state.spans)
   const { navigate } = useHashRoute()
   const showApp = new Set(routes.map((route) => route.appName)).size > 1
+  const isSharedByApps = (method: string, pattern: string) => routes.filter((route) => route.method === method && route.pattern === pattern).length > 1
   const durationsFor = (method: string, pattern: string) =>
-    spans
+    (isSharedByApps(method, pattern) ? [] : spans)
       .filter((span) => span.method === method && span.routePattern === pattern)
       .slice(0, 40)
       .map((span) => span.timing.duration)
@@ -78,9 +79,9 @@ function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStats
         </thead>
         <tbody>
           {routes.map((route) => {
-            const routeStats = statsFor(stats, route.method, route.pattern)
+            const routeStats = statsFor(stats, route.appName, route.method, route.pattern)
             const errorCount = routeStats?.errorCount ?? 0
-            const detailPath = routeDetailPath(route.method, route.pattern)
+            const detailPath = routeDetailPath(route.method, route.pattern, route.appName)
             return (
               <tr key={`${route.appName}-${route.method}-${route.pattern}`} className="clickable-row" onClick={() => navigate(detailPath)}>
                 <td>
@@ -190,19 +191,20 @@ function LatencyHistogram({ spans, p95 }: { spans: Span[]; p95: number | null })
   )
 }
 
-function RouteDetail({ method, pattern, routes, stats }: { method: string; pattern: string; routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
+function RouteDetail({ method, pattern, selectedApp, routes, stats }: { method: string; pattern: string; selectedApp: string | null; routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
   const { navigate } = useHashRoute()
   const setLoadPrefill = useDashboardStore((state) => state.setLoadPrefill)
   const setRequestFilterPrefill = useDashboardStore((state) => state.setRequestFilterPrefill)
   const [spans, setSpans] = useState<Span[] | null>(null)
-  const route = routes.find((entry) => entry.method === method && entry.pattern === pattern)
-  const routeStats = statsFor(stats, method, pattern)
+  const route = routes.find((entry) => entry.method === method && entry.pattern === pattern && (selectedApp === null || entry.appName === selectedApp))
+  const appName = selectedApp ?? route?.appName ?? stats.find((entry) => entry.method === method && entry.routePattern === pattern)?.appName ?? null
+  const routeStats = statsFor(stats, appName, method, pattern)
   const statsCount = routeStats?.count ?? 0
 
   useEffect(() => {
     let cancelled = false
     void api
-      .searchSpans({ method, route: pattern })
+      .searchSpans({ method, route: pattern, ...(appName === null ? {} : { app: appName }) })
       .then((result) => {
         if (!cancelled) setSpans(result)
       })
@@ -212,7 +214,7 @@ function RouteDetail({ method, pattern, routes, stats }: { method: string; patte
     return () => {
       cancelled = true
     }
-  }, [method, pattern, statsCount])
+  }, [method, pattern, appName, statsCount])
 
   const slowest = useMemo(() => [...(spans ?? [])].sort((first, second) => second.timing.duration - first.timing.duration).slice(0, 8), [spans])
   const samplePath = spans?.[0]?.actualPath ?? pattern
@@ -222,7 +224,7 @@ function RouteDetail({ method, pattern, routes, stats }: { method: string; patte
     navigate('/load')
   }
   const showRequests = () => {
-    setRequestFilterPrefill({ method, route: pattern })
+    setRequestFilterPrefill({ method, route: pattern, ...(appName === null ? {} : { app: appName }) })
     navigate('/requests')
   }
 
@@ -315,11 +317,11 @@ function RouteDetail({ method, pattern, routes, stats }: { method: string; patte
   )
 }
 
-export function Routes({ selectedMethod, selectedPattern }: { selectedMethod: string | null; selectedPattern: string | null }): ReactNode {
+export function Routes({ selectedMethod, selectedPattern, selectedApp }: { selectedMethod: string | null; selectedPattern: string | null; selectedApp: string | null }): ReactNode {
   const routes = useDashboardStore((state) => state.routes)
   const stats = useRouteStats()
   if (selectedMethod !== null && selectedPattern !== null) {
-    return <RouteDetail method={selectedMethod} pattern={selectedPattern} routes={routes} stats={stats} />
+    return <RouteDetail method={selectedMethod} pattern={selectedPattern} selectedApp={selectedApp} routes={routes} stats={stats} />
   }
   if (routes.length === 0 && stats.length === 0) {
     return (

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createCollector } from '@apiscope/collector'
-import { evaluateAssertions, runLoadTest, type LoadRunResult } from '@apiscope/load'
+import { redactHeaders, redactUrlQuery } from '@apiscope/core'
+import { evaluateAssertions, runLoadTest, type LoadRunResult, type LoadScenario } from '@apiscope/load'
 import {
   baselineFromResults,
   detectRouteDrift,
@@ -12,6 +13,7 @@ import {
   type BaselineFile
 } from './baseline'
 import type { ApiscopeConfig } from './config'
+import { prepareDataDirectory } from './data-dir'
 import { resolveStorage } from './storage'
 import {
   renderGithubAnnotations,
@@ -87,6 +89,26 @@ function writeFileEnsured(path: string, content: string): void {
   writeFileSync(path, content)
 }
 
+function deleteRunDatabase(dbPath: string): void {
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(`${dbPath}${suffix}`, { force: true, maxRetries: 3 })
+    } catch {}
+  }
+}
+
+export function scenarioForStorage(scenario: LoadScenario): LoadScenario {
+  const { hooksModule: _hooksModule, allowRemoteHosts: _allowRemoteHosts, ...stored } = scenario
+  return {
+    ...stored,
+    targets: scenario.targets.map((target) => ({
+      ...target,
+      path: redactUrlQuery(target.path),
+      ...(target.headers === undefined ? {} : { headers: redactHeaders(target.headers).headers })
+    }))
+  }
+}
+
 export async function runCi(options: CiOptions): Promise<CiRun> {
   const log = options.log ?? ((line: string) => console.log(line))
   const ci = options.config.ci
@@ -108,8 +130,9 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
   const readinessIntervalMs = ci.readiness.intervalMs ?? 500
   const storage = options.config.collector?.storage
   const store = await resolveStorage(storage)
-  const dbPath = join(options.cwd, '.apiscope', `ci-${process.pid}-${randomUUID()}.db`)
-  if (storage === undefined) mkdirSync(dirname(dbPath), { recursive: true })
+  const dataDirectory = join(options.cwd, '.apiscope')
+  const dbPath = join(dataDirectory, `ci-${process.pid}-${randomUUID()}.db`)
+  if (storage === undefined) prepareDataDirectory(dataDirectory)
   const collector = createCollector({
     dbPath,
     port: ci.collectorPort ?? options.config.collector?.port ?? 4620,
@@ -121,6 +144,8 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
   } catch (error) {
     const message = `could not start the ci collector: ${error instanceof Error ? error.message : String(error)}; set ci.collectorPort to a free port`
     log(message)
+    await collector.close().catch(() => {})
+    if (storage === undefined) deleteRunDatabase(dbPath)
     return { exitCode: 2, reportText: message }
   }
   const collectorUrl = `ws://${address.host}:${address.port}`
@@ -165,7 +190,7 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
         id: randomUUID(),
         name: entry.scenario.name,
         startedAt: Date.now(),
-        scenarioJson: JSON.stringify(entry.scenario),
+        scenarioJson: JSON.stringify(scenarioForStorage(entry.scenario)),
         resultJson: JSON.stringify(result)
       })
       results.push({ name: entry.scenario.name, result })
@@ -224,6 +249,10 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
     return { exitCode: 2, reportText: message }
   } finally {
     await webServer?.stop()
-    await collector.close()
+    try {
+      await collector.close()
+    } finally {
+      if (storage === undefined) deleteRunDatabase(dbPath)
+    }
   }
 }

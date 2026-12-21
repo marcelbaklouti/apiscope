@@ -9,10 +9,13 @@ import {
   createTailSampler,
   createTokenIngestAuthenticator,
   createValkeyLiveTransport,
+  createValkeySharedState,
   type CollectorOptions,
   type DashboardAuthenticator,
+  type DashboardAuthenticatorOptions,
   type LiveTransport,
-  type Sampler
+  type Sampler,
+  type SharedState
 } from '@apiscope/collector'
 import { createCollectorClient, startHttpServer, startStdioServer } from '@apiscope/mcp'
 import { runCi } from './ci'
@@ -144,42 +147,74 @@ export async function resolveConfig(configPath: string | null, cwd: string): Pro
   return loadConfig(effectivePath)
 }
 
-async function resolveDashboardAuth(production: ProductionConfig | undefined): Promise<DashboardAuthenticator | undefined> {
+async function resolveDashboardAuth(
+  production: ProductionConfig | undefined,
+  sharedState: SharedState | undefined
+): Promise<DashboardAuthenticator | undefined> {
   const dashboardAuth = production?.dashboardAuth
   if (dashboardAuth === undefined) return undefined
+  const authenticatorOptions: DashboardAuthenticatorOptions = {
+    ...(sharedState === undefined ? {} : { sharedState }),
+    ...(production?.trustedProxies === undefined ? {} : { trustedProxies: production.trustedProxies })
+  }
   if (dashboardAuth.mode === 'none') return createDashboardAuthenticator({ mode: 'none' })
   if (dashboardAuth.mode === 'proxy') return createDashboardAuthenticator(dashboardAuth)
   if (dashboardAuth.mode === 'password') {
-    return createDashboardAuthenticator({
-      mode: 'password',
-      sessionSecret: resolveSecret(dashboardAuth.sessionSecret),
-      users: dashboardAuth.users.map((user) => ({
-        username: resolveSecret(user.username),
-        passwordHash: resolveSecret(user.passwordHash),
-        ...(user.displayName === undefined ? {} : { displayName: user.displayName })
-      }))
-    })
+    return createDashboardAuthenticator(
+      {
+        mode: 'password',
+        sessionSecret: resolveSecret(dashboardAuth.sessionSecret),
+        users: dashboardAuth.users.map((user) => ({
+          username: resolveSecret(user.username),
+          passwordHash: resolveSecret(user.passwordHash),
+          ...(user.displayName === undefined ? {} : { displayName: user.displayName })
+        }))
+      },
+      authenticatorOptions
+    )
   }
-  return createDashboardAuthenticator({
-    mode: 'oidc',
-    sessionSecret: resolveSecret(dashboardAuth.sessionSecret),
-    issuer: dashboardAuth.issuer,
-    clientId: dashboardAuth.clientId,
-    clientSecret: resolveSecret(dashboardAuth.clientSecret),
-    redirectUri: dashboardAuth.redirectUri,
-    ...(dashboardAuth.allowedEmails === undefined ? {} : { allowedEmails: dashboardAuth.allowedEmails }),
-    ...(dashboardAuth.allowedDomains === undefined ? {} : { allowedDomains: dashboardAuth.allowedDomains }),
-    ...(dashboardAuth.allowedSubjects === undefined ? {} : { allowedSubjects: dashboardAuth.allowedSubjects })
-  })
+  return createDashboardAuthenticator(
+    {
+      mode: 'oidc',
+      sessionSecret: resolveSecret(dashboardAuth.sessionSecret),
+      issuer: dashboardAuth.issuer,
+      clientId: dashboardAuth.clientId,
+      clientSecret: resolveSecret(dashboardAuth.clientSecret),
+      redirectUri: dashboardAuth.redirectUri,
+      ...(dashboardAuth.allowedEmails === undefined ? {} : { allowedEmails: dashboardAuth.allowedEmails }),
+      ...(dashboardAuth.allowedDomains === undefined ? {} : { allowedDomains: dashboardAuth.allowedDomains }),
+      ...(dashboardAuth.allowedSubjects === undefined ? {} : { allowedSubjects: dashboardAuth.allowedSubjects })
+    },
+    authenticatorOptions
+  )
 }
 
-async function resolveLiveTransport(production: ProductionConfig | undefined): Promise<LiveTransport | undefined> {
+interface LiveBackends {
+  hub?: LiveTransport
+  sharedState?: SharedState
+}
+
+async function resolveLiveBackends(production: ProductionConfig | undefined): Promise<LiveBackends> {
   const liveTransport = production?.liveTransport
-  if (liveTransport === undefined || liveTransport.mode === 'memory') return undefined
-  return createValkeyLiveTransport({
+  if (liveTransport === undefined || liveTransport.mode === 'memory') return {}
+  const valkey = {
     url: resolveSecret(liveTransport.url),
     ...(liveTransport.channel === undefined ? {} : { channel: liveTransport.channel })
+  }
+  const hub = await createValkeyLiveTransport({
+    ...valkey,
+    ...(liveTransport.secret === undefined ? {} : { secret: resolveSecret(liveTransport.secret) })
   })
+  return { hub, sharedState: await createValkeySharedState(valkey) }
+}
+
+async function closeOnFailure<Result>(backends: { hub: LiveTransport | undefined; sharedState: SharedState | undefined }, startupStep: () => Result | Promise<Result>): Promise<Result> {
+  try {
+    return await startupStep()
+  } catch (error) {
+    await Promise.allSettled([backends.hub?.close(), backends.sharedState?.close()])
+    throw error
+  }
 }
 
 function resolveSampler(production: ProductionConfig | undefined): Sampler | undefined {
@@ -252,8 +287,8 @@ async function startCollectorServer(configPath: string | null, options: StartCol
     ingestAuthConfig === undefined || ingestAuthConfig.mode === 'none'
       ? undefined
       : createTokenIngestAuthenticator(ingestAuthConfig.tokens.map((entry) => ({ appName: entry.appName, token: resolveSecret(entry.token) })))
-  const dashboardAuth = await resolveDashboardAuth(production)
-  const hub = await resolveLiveTransport(production)
+  const { hub, sharedState } = await resolveLiveBackends(production)
+  const dashboardAuth = await closeOnFailure({ hub, sharedState }, () => resolveDashboardAuth(production, sharedState))
   const sampler = resolveSampler(production) ?? createKeepAllSampler()
   const tlsConfig = production?.tls
   const tls =
@@ -266,7 +301,7 @@ async function startCollectorServer(configPath: string | null, options: StartCol
           ...(tlsConfig.requestCert === undefined ? {} : { requestCert: tlsConfig.requestCert })
         }
   const otlpOptions = resolveOtlpOptions(config.otlp)
-  const collector = createCollector({
+  const collectorOptions: CollectorOptions = {
     dbPath,
     host: config.collector?.host ?? options.defaultHost,
     port: config.collector?.port ?? 4620,
@@ -279,12 +314,16 @@ async function startCollectorServer(configPath: string | null, options: StartCol
     ...(config.collector?.maxBodyBytes === undefined ? {} : { maxBodyBytes: config.collector.maxBodyBytes }),
     ...(config.collector?.load === undefined ? {} : { load: config.collector.load }),
     ...(hub === undefined ? {} : { hub }),
+    ...(sharedState === undefined ? {} : { sharedState }),
+    ...(production?.metricsToken === undefined ? {} : { metricsToken: resolveSecret(production.metricsToken) }),
+    ...(production?.tlsTerminatedUpstream === undefined ? {} : { tlsTerminatedUpstream: production.tlsTerminatedUpstream }),
     sampler,
     ...(tls === undefined ? {} : { tls }),
     ...(production?.allowInsecure === undefined ? {} : { allowInsecure: production.allowInsecure }),
     ...otlpOptions,
     meta: config
-  })
+  }
+  const collector = await closeOnFailure({ hub, sharedState }, () => createCollector(collectorOptions))
   const address = await collector.listen()
   if (collector.store.recoveredFromCorruption) {
     console.log('warning: previous database was corrupt and has been rotated away')
@@ -344,7 +383,11 @@ async function runMcp(invocation: Extract<CliInvocation, { command: 'mcp' }>): P
   const collectorUrl = await resolveCollectorUrl(invocation.collectorUrl, process.cwd())
   const client = createCollectorClient(collectorUrl)
   if (invocation.http) {
-    const handle = await startHttpServer(client, { port: invocation.port ?? 0 })
+    const token = process.env.APISCOPE_MCP_TOKEN
+    const handle = await startHttpServer(client, {
+      port: invocation.port ?? 0,
+      ...(token === undefined || token === '' ? {} : { token })
+    })
     console.log(`apiscope mcp server listening on http://127.0.0.1:${handle.port}`)
     const stop = async () => {
       await handle.close()

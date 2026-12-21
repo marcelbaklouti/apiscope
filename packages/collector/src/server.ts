@@ -4,6 +4,7 @@ import type { AdvisorConfigInput } from '@apiscope/advisor'
 import type { DashboardAuthenticator } from './auth/dashboard-auth'
 import type { IngestAuthenticator } from './auth/ingest-auth'
 import type { LiveTransport } from './live/live-transport'
+import type { SharedState } from './live/shared-state'
 import type { OtlpExportConfig } from './otlp/exporter'
 import { securityHeaders, type RequestGuard } from './request-guard'
 import type { Sampler } from './sampling/sampler'
@@ -21,6 +22,7 @@ export interface OtlpIngestOptions {
   grpc?: boolean
   grpcPort?: number
   appName?: string
+  additionalRedactedQueryParams?: string[]
 }
 
 export interface CollectorOptions {
@@ -43,6 +45,9 @@ export interface CollectorOptions {
   allowedHosts?: string[]
   maxBodyBytes?: number
   load?: LoadRunPolicyInput
+  sharedState?: SharedState
+  metricsToken?: string
+  tlsTerminatedUpstream?: boolean
 }
 
 export interface LoadRunPolicyInput {

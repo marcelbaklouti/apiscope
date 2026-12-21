@@ -160,6 +160,9 @@ function validateModel(value: unknown, policy: LoadRunPolicy): { model: LoadMode
       rejectUnknownKeys(phase, new Set(['durationMs', 'rps']), phasePath)
       const phaseDurationMs = requirePositiveNumber(phase.durationMs, `${phasePath}.durationMs`, policy.maxDurationMs)
       const rps = requirePositiveNumber(phase.rps, `${phasePath}.rps`, policy.maxRps)
+      if (rps < 1 && (rps * phaseDurationMs) / 1000 < 1) {
+        reject(`${phasePath}.rps`, `must be at least ${Math.min(1, 1000 / phaseDurationMs)} to send one request in ${phaseDurationMs} ms`)
+      }
       durationMs += phaseDurationMs
       return { durationMs: phaseDurationMs, rps }
     })

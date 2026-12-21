@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROTOCOL_VERSION, encodeWireMessage, type ProfileRequestMessage } from '@apiscope/core'
-import { ProfileChannelRegistry } from '../src/profiles/registry'
+import { ProfileBusyError, ProfileChannelRegistry } from '../src/profiles/registry'
 import { ProfileResultStore } from '../src/profiles/store'
 
 interface FakeSocket {
@@ -44,8 +44,9 @@ describe('ProfileChannelRegistry', () => {
     const registry = new ProfileChannelRegistry()
     const socket = fakeSocket()
     registry.registerApp('app', socket)
+    registry.registerApp('other-app', socket)
     void registry.requestProfile('app', 100).catch(() => {})
-    void registry.requestProfile('app', 100).catch(() => {})
+    void registry.requestProfile('other-app', 100).catch(() => {})
     const firstId = sentRequest(socket, 0).requestId
     const secondId = sentRequest(socket, 1).requestId
     expect(firstId).toMatch(/^[0-9a-f]{32}$/)
@@ -140,6 +141,61 @@ describe('ProfileChannelRegistry', () => {
     })
     await expect(registry.requestProfile('app', 100)).rejects.toThrow(/socket closed/)
   })
+
+  it('allows one capture per app at a time and frees the slot when it ends', async () => {
+    const registry = new ProfileChannelRegistry()
+    const socket = fakeSocket()
+    const otherSocket = fakeSocket()
+    registry.registerApp('app', socket)
+    registry.registerApp('other-app', otherSocket)
+    const first = registry.requestProfile('app', 100)
+    await expect(registry.requestProfile('app', 100)).rejects.toBeInstanceOf(ProfileBusyError)
+    expect(socket.sent).toHaveLength(1)
+    void registry.requestProfile('other-app', 100).catch(() => {})
+    expect(otherSocket.sent).toHaveLength(1)
+    registry.handleInboundMessage(resultFor(sentRequest(socket).requestId), socket)
+    await first
+    void registry.requestProfile('app', 100).catch(() => {})
+    expect(socket.sent).toHaveLength(2)
+  })
+
+  it('frees the slot after a timeout, a disconnect and a failed send', async () => {
+    vi.useFakeTimers()
+    const registry = new ProfileChannelRegistry()
+    registry.registerApp('app', fakeSocket())
+    const timedOut = expect(registry.requestProfile('app', 100)).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await timedOut
+    const disconnected = expect(registry.requestProfile('app', 100)).rejects.toThrow(/disconnected/)
+    registry.unregisterApp('app')
+    await disconnected
+    registry.registerApp('app', {
+      send() {
+        throw new Error('socket closed')
+      }
+    })
+    await expect(registry.requestProfile('app', 100)).rejects.toThrow(/socket closed/)
+    await expect(registry.requestProfile('app', 100)).rejects.toThrow(/socket closed/)
+  })
+
+  it('never asks an app for more than 60 seconds', async () => {
+    const registry = new ProfileChannelRegistry()
+    const socket = fakeSocket()
+    registry.registerApp('app', socket)
+    void registry.requestProfile('app', 10_000_000).catch(() => {})
+    expect(sentRequest(socket).durationMs).toBe(60_000)
+    await expect(registry.requestProfile('app', Number.NaN)).rejects.toThrow(/positive number/)
+  })
+
+  it('reports a result that is not base64 as a failed capture', async () => {
+    const registry = new ProfileChannelRegistry()
+    const socket = fakeSocket()
+    registry.registerApp('app', socket)
+    const pending = registry.requestProfile('app', 100)
+    const message = JSON.parse(resultFor(sentRequest(socket).requestId)) as Record<string, unknown>
+    registry.handleInboundMessage(JSON.stringify({ ...message, pprofBase64: '<html>' }), socket)
+    await expect(pending).resolves.toMatchObject({ ok: false, error: expect.stringContaining('base64') as string })
+  })
 })
 
 describe('ProfileResultStore', () => {
@@ -164,5 +220,25 @@ describe('ProfileResultStore', () => {
     const added = Array.from({ length: 51 }, () => store.add(profile))
     expect(store.get(added[0]!.id)).toBeNull()
     expect(store.get(added[50]!.id)).not.toBeNull()
+  })
+
+  it('stores only the known fields of a flamegraph', () => {
+    const store = new ProfileResultStore()
+    const child = { name: 'work', file: 'app.ts', line: 3, value: 2, children: [], pad: [{}, {}] }
+    const padded = { ...profile.flamegraph, children: [child], pad: Array.from({ length: 1000 }, () => ({})) }
+    const stored = store.add({ ...profile, flamegraph: padded })
+    expect(store.get(stored.id)?.flamegraph).toEqual({
+      ...profile.flamegraph,
+      children: [{ name: 'work', file: 'app.ts', line: 3, value: 2, children: [] }]
+    })
+  })
+
+  it('evicts the oldest profiles beyond the byte budget but keeps the newest', () => {
+    const store = new ProfileResultStore({ maxStoredBytes: 10_000 })
+    const added = Array.from({ length: 5 }, () => store.add({ ...profile, pprofBase64: 'A'.repeat(4000) }))
+    expect(added.map((entry) => store.get(entry.id) !== null)).toEqual([false, false, false, true, true])
+    const oversized = store.add({ ...profile, pprofBase64: 'A'.repeat(20_000) })
+    expect(added.every((entry) => store.get(entry.id) === null)).toBe(true)
+    expect(store.get(oversized.id)).not.toBeNull()
   })
 })

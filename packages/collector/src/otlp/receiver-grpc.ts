@@ -1,12 +1,24 @@
-import { loadPackageDefinition, Server, ServerCredentials, status, type handleUnaryCall, type Metadata, type ServiceClientConstructor, type ServiceError } from '@grpc/grpc-js'
+import {
+  loadPackageDefinition,
+  Server,
+  ServerCredentials,
+  ServerInterceptingCall,
+  status,
+  type handleUnaryCall,
+  type Metadata,
+  type ServerInterceptor,
+  type ServiceClientConstructor,
+  type ServiceDefinition,
+  type ServiceError
+} from '@grpc/grpc-js'
 import { loadSync } from '@grpc/proto-loader'
 import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { IngestAuthenticator } from '../auth/ingest-auth'
 import type { TlsOptions } from '../server'
-import { exportRequestToSpans, groupExportRequestByAppName, OtlpValidationError, validateOtlpExportRequest, type OtlpExportTraceServiceRequest } from './mapping'
-import { protoRootDirectory } from './proto'
+import { exportRequestToSpans, groupExportRequestByAppName, OtlpValidationError, type OtlpExportTraceServiceRequest } from './mapping'
+import { decodeExportRequest, protoRootDirectory } from './proto'
 
 export interface OtlpGrpcServerDeps {
   port: number
@@ -14,6 +26,8 @@ export interface OtlpGrpcServerDeps {
   appName?: string
   ingestAuth?: IngestAuthenticator
   tls?: TlsOptions
+  maxMessageBytes?: number
+  additionalRedactedQueryParams?: string[]
   ingest(appName: string, spans: RequestSpan[], childSpans: ChildSpan[]): Promise<void>
 }
 
@@ -32,6 +46,11 @@ export interface OtlpGrpcServer {
 }
 
 const shutdownGraceMillis = 5_000
+const defaultMaxMessageBytes = 4 * 1024 * 1024
+const maxConcurrentStreams = 100
+const minSessionMemoryMegabytes = 64
+const messagesPerSessionMemory = 4
+const bytesPerMegabyte = 1024 * 1024
 
 function grpcError(code: status, details: string): Partial<ServiceError> {
   return { code, details, message: details, name: 'Error' }
@@ -44,6 +63,29 @@ function serverCredentials(tls: TlsOptions | undefined): ServerCredentials {
     [{ private_key: Buffer.from(tls.key), cert_chain: Buffer.from(tls.cert) }],
     tls.requestCert === true
   )
+}
+
+function authenticationInterceptor(ingestAuth: IngestAuthenticator): ServerInterceptor {
+  return (methodDescriptor, nextCall) =>
+    new ServerInterceptingCall(nextCall, {
+      start(next) {
+        next({
+          onReceiveMetadata(metadata, forward) {
+            if (ingestAuth.authenticate(requestFromMetadata(metadata)) === null) {
+              nextCall.sendStatus({ code: status.UNAUTHENTICATED, details: 'unauthorized' })
+              return
+            }
+            forward(metadata)
+          }
+        })
+      }
+    })
+}
+
+function withUndecodedRequests(service: ServiceDefinition): ServiceDefinition {
+  return Object.fromEntries(
+    Object.entries(service).map(([name, method]) => [name, { ...method, requestDeserialize: (message: Buffer) => message }])
+  ) as ServiceDefinition
 }
 
 export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
@@ -60,14 +102,20 @@ export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
     opentelemetry: { proto: { collector: { trace: { v1: { TraceService: ServiceClientConstructor } } } } }
   }
   const TraceServiceDefinition = packageDefinition.opentelemetry.proto.collector.trace.v1.TraceService
-  const server = new Server()
+  const maxMessageBytes = deps.maxMessageBytes ?? defaultMaxMessageBytes
+  const server = new Server({
+    'grpc.max_receive_message_length': maxMessageBytes,
+    'grpc.max_concurrent_streams': maxConcurrentStreams,
+    'grpc-node.max_session_memory': Math.max(minSessionMemoryMegabytes, Math.ceil((maxMessageBytes * messagesPerSessionMemory) / bytesPerMegabyte)),
+    ...(deps.ingestAuth === undefined ? {} : { interceptors: [authenticationInterceptor(deps.ingestAuth)] })
+  })
   const ingestGroups = async (groups: Map<string, OtlpExportTraceServiceRequest>): Promise<void> => {
     for (const [appName, grouped] of groups) {
-      const { spans, childSpans } = exportRequestToSpans(grouped)
+      const { spans, childSpans } = exportRequestToSpans(grouped, deps.additionalRedactedQueryParams)
       await deps.ingest(appName, spans, childSpans)
     }
   }
-  const exportHandler: handleUnaryCall<unknown, Record<string, never>> = (call, callback) => {
+  const exportHandler: handleUnaryCall<Buffer, Record<string, never>> = (call, callback) => {
     let boundAppName: string | undefined
     if (deps.ingestAuth !== undefined) {
       const identity = deps.ingestAuth.authenticate(requestFromMetadata(call.metadata))
@@ -79,7 +127,7 @@ export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
     }
     let exportRequest: OtlpExportTraceServiceRequest
     try {
-      exportRequest = validateOtlpExportRequest(call.request)
+      exportRequest = decodeExportRequest(call.request)
     } catch (error) {
       const detail = error instanceof OtlpValidationError ? `: ${error.message}` : ''
       callback(grpcError(status.INVALID_ARGUMENT, `invalid otlp export request${detail}`))
@@ -90,7 +138,7 @@ export function createOtlpGrpcServer(deps: OtlpGrpcServerDeps): OtlpGrpcServer {
       .then(() => callback(null, {}))
       .catch(() => callback(grpcError(status.INTERNAL, 'otlp ingest failed')))
   }
-  server.addService(TraceServiceDefinition.service, { Export: exportHandler })
+  server.addService(withUndecodedRequests(TraceServiceDefinition.service), { Export: exportHandler })
   return {
     start(): Promise<number> {
       return new Promise((resolve, reject) => {

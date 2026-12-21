@@ -1,4 +1,4 @@
-import type { RequestSpan } from '@apiscope/core'
+import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { SpanStore } from '../store-interface'
 
 function span(overrides: Partial<RequestSpan>): RequestSpan {
@@ -14,6 +14,17 @@ function span(overrides: Partial<RequestSpan>): RequestSpan {
     runtime: 'node',
     ...overrides
   }
+}
+
+const childSpanLimitPerParent = 2000
+const routeStatsLimit = 1000
+
+function fetchChild(id: string, parentSpanId: string, url = 'http://x', start = 1001): ChildSpan {
+  return { id, parentSpanId, traceId: 'trace', kind: 'fetch', url, method: 'GET', statusCode: 200, timing: { start, ttfb: 1, duration: 3 } }
+}
+
+function childIds(childSpans: ChildSpan[] | undefined): string[] {
+  return (childSpans ?? []).map((child) => child.id).sort()
 }
 
 type Describe = (name: string, fn: () => void) => void
@@ -242,6 +253,42 @@ export function runStoreConformance(
       await store.close()
     })
 
+    it('keeps the figures and recent spans of apps that share a route apart', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('victim', { spans: [span({ id: 'v1', timing: { start: 1, ttfb: null, duration: 10 } })], childSpans: [] })
+      await store.insertBatch('intruder', {
+        spans: Array.from({ length: 5 }, (unused, index) =>
+          span({ id: `i${index}`, statusCode: 500, timing: { start: 2 + index, ttfb: null, duration: 9000 } })
+        ),
+        childSpans: []
+      })
+      const stats = await store.routeStats()
+      expect(stats).toHaveLength(2)
+      const { count, errorCount, p50, p95, p99 } = stats.find((entry) => entry.appName === 'victim') ?? {}
+      expect({ count, errorCount, p50, p95, p99 }).toEqual({ count: 1, errorCount: 0, p50: 10, p95: 10, p99: 10 })
+      const spansByApp = await store.recentSpansByApp(100)
+      expect(spansByApp.get('victim')?.map((entry) => entry.id)).toEqual(['v1'])
+      expect(spansByApp.get('intruder')?.map((entry) => entry.id)).toEqual(['i4', 'i3', 'i2', 'i1', 'i0'])
+      await store.close()
+    })
+
+    it('does not let one app push the routes of another out of the figures', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('victim', { spans: [span({ id: 'v1', routePattern: '/quiet' })], childSpans: [] })
+      await store.insertBatch('intruder', {
+        spans: Array.from({ length: (routeStatsLimit + 1) * 2 }, (unused, index) =>
+          span({ id: `i${index}`, routePattern: `/generated/${index >> 1}` })
+        ),
+        childSpans: []
+      })
+      const stats = await store.routeStats()
+      expect(stats.filter((entry) => entry.appName === 'intruder')).toHaveLength(routeStatsLimit)
+      expect(stats.some((entry) => entry.appName === 'victim' && entry.routePattern === '/quiet')).toEqual(true)
+      await store.close()
+    })
+
     it('persists and lists load runs newest first', async () => {
       const store = await createStore()
       await store.init()
@@ -251,6 +298,116 @@ export function runStoreConformance(
       expect(list[0]?.id).toEqual('r2')
       const detail = await store.loadRunById('r1')
       expect(detail?.resultJson).toEqual('{"p95":12}')
+      await store.close()
+    })
+
+    it('never lets one app replace a span of another app by reusing its id', async () => {
+      const store = await createStore()
+      await store.init()
+      const owned = span({ id: 'shared-span', actualPath: '/billing/1' })
+      await store.insertBatch('billing', { spans: [owned], childSpans: [] })
+      await store.insertBatch('intruder', {
+        spans: [span({ id: 'shared-span', actualPath: '/forged', statusCode: 500, timing: { start: 2000, ttfb: null, duration: 1 } }), span({ id: 'own-span' })],
+        childSpans: []
+      })
+      expect((await store.spanById('shared-span'))?.span).toEqual(owned)
+      expect((await store.spanById('own-span'))?.span.id).toEqual('own-span')
+      expect((await store.searchSpans({ appName: 'billing' }, 10)).map((entry) => entry.actualPath)).toEqual(['/billing/1'])
+      const listed = (await store.recentSpans(10)).filter((entry) => entry.id === 'shared-span')
+      expect(listed.map((entry) => entry.actualPath)).toEqual(['/billing/1'])
+      await store.close()
+    })
+
+    it('never lets one app replace, move or add child spans of another app', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('billing', { spans: [span({ id: 'billing-parent' })], childSpans: [fetchChild('shared-child', 'billing-parent', 'http://bank')] })
+      await store.insertBatch('intruder', {
+        spans: [span({ id: 'intruder-parent' })],
+        childSpans: [fetchChild('shared-child', 'intruder-parent', 'http://forged'), fetchChild('forged-child', 'billing-parent', 'http://forged')]
+      })
+      const billing = await store.spanById('billing-parent')
+      expect(billing?.childSpans).toEqual([fetchChild('shared-child', 'billing-parent', 'http://bank')])
+      const childrenByParent = await store.childSpansByParentIds(['billing-parent', 'intruder-parent'])
+      expect(childrenByParent.get('billing-parent')).toEqual([fetchChild('shared-child', 'billing-parent', 'http://bank')])
+      expect(childrenByParent.get('intruder-parent')).toEqual([fetchChild('shared-child', 'intruder-parent', 'http://forged')])
+      await store.close()
+    })
+
+    it('shows the latest version once when an app sends a span and its children again', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('demo', { spans: [span({ id: 'resent', statusCode: 200 })], childSpans: [fetchChild('resent-child', 'resent')] })
+      await store.insertBatch('demo', {
+        spans: [span({ id: 'resent', statusCode: 503, timing: { start: 1500, ttfb: null, duration: 4 } })],
+        childSpans: [fetchChild('resent-child', 'resent')]
+      })
+      expect((await store.spanById('resent'))?.span.statusCode).toEqual(503)
+      expect((await store.spanById('resent'))?.childSpans).toHaveLength(1)
+      expect((await store.recentSpans(10)).map((entry) => entry.statusCode)).toEqual([503])
+      expect((await store.childSpansByParentIds(['resent', 'resent', 'resent'])).get('resent')).toHaveLength(1)
+      await store.close()
+    })
+
+    it('caps the child spans of one parent across batches', async () => {
+      const store = await createStore()
+      await store.init()
+      const parent = span({ id: 'crowded' })
+      for (const batch of ['a', 'b', 'c']) {
+        await store.insertBatch('demo', {
+          spans: [parent],
+          childSpans: Array.from({ length: 900 }, (unused, index) => fetchChild(`${batch}-${index}`, 'crowded', 'http://x', 1000 + index))
+        })
+      }
+      await store.insertBatch('demo', { spans: [span({ id: 'quiet' })], childSpans: [fetchChild('quiet-child', 'quiet')] })
+      expect((await store.spanById('crowded'))?.childSpans).toHaveLength(childSpanLimitPerParent)
+      const childrenByParent = await store.childSpansByParentIds(['crowded', 'quiet'])
+      expect(childrenByParent.get('crowded')).toHaveLength(childSpanLimitPerParent)
+      expect(childIds(childrenByParent.get('quiet'))).toEqual(['quiet-child'])
+      await store.close()
+    })
+
+    it('never returns child spans whose parent is gone', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('demo', { spans: [span({ id: 'cleared' })], childSpans: [fetchChild('early', 'cleared')] })
+      await store.childSpansByParentIds(['cleared'])
+      await store.clearSpans()
+      await store.insertBatch('demo', { spans: [], childSpans: [fetchChild('late', 'cleared'), fetchChild('stray', 'never-seen')] })
+      const childrenByParent = await store.childSpansByParentIds(['cleared', 'never-seen'])
+      expect(childIds(childrenByParent.get('cleared'))).toEqual([])
+      expect(childIds(childrenByParent.get('never-seen'))).toEqual([])
+      await store.close()
+    })
+
+    it('limits route stats to the busiest routes', async () => {
+      const store = await createStore()
+      await store.init()
+      await store.insertBatch('demo', {
+        spans: [
+          ...Array.from({ length: routeStatsLimit + 100 }, (unused, index) => span({ id: `route-${index}`, routePattern: `/generated/${index}` })),
+          ...Array.from({ length: 5 }, (unused, index) => span({ id: `busy-${index}`, routePattern: '/busy' }))
+        ],
+        childSpans: []
+      })
+      const stats = await store.routeStats()
+      expect(stats).toHaveLength(routeStatsLimit)
+      expect(stats[0]?.routePattern).toEqual('/busy')
+      await store.close()
+    })
+
+    it('looks up many long ids that need escaping', async () => {
+      const store = await createStore()
+      await store.init()
+      const longIds = Array.from({ length: 1200 }, (unused, index) => `${'é&%\'"\\'.repeat(20)}${index}`.slice(-128))
+      await store.insertBatch('demo', {
+        spans: longIds.map((id, index) => span({ id, timing: { start: index, ttfb: null, duration: 1 } })),
+        childSpans: longIds.map((id, index) => fetchChild(`child-${index}`, id))
+      })
+      const recent = await store.recentSpans(1200)
+      expect(recent).toHaveLength(1200)
+      const childrenByParent = await store.childSpansByParentIds(recent.map((entry) => entry.id))
+      expect(childrenByParent.size).toEqual(1200)
       await store.close()
     })
   })

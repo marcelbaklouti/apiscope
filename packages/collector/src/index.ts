@@ -6,17 +6,20 @@ import { buildDependencyGraph, type SpanWithChildren } from './analysis/dependen
 import { detectNPlusOne } from './analysis/nplusone'
 import { createDashboardAuthenticator, type DashboardAuthenticator } from './auth/dashboard-auth'
 import { createNoneIngestAuthenticator, type IngestAuthenticator } from './auth/ingest-auth'
+import { createMetricsAuthorizer } from './auth/metrics-auth'
+import { plaintextCredentialWarning } from './auth/transport-warning'
 import { IngestProcessor } from './ingest'
 import { computeInsights, resolveAdvisorConfigFromMeta } from './insights'
 import { InProcessLiveTransport } from './live-hub'
 import type { LiveTransport } from './live/live-transport'
+import { createInProcessSharedState } from './live/shared-state'
 import { LoadRunRejectedError, resolveLoadRunPolicy, validateLoadRunRequest } from './load-run-request'
 import { createLoadRunCoordinator, LoadRunBusyError } from './load-runs'
 import { createMetrics } from './metrics'
 import { createOtlpExporter } from './otlp/exporter'
 import { createOtlpGrpcServer } from './otlp/receiver-grpc'
 import { createOtlpHttpHandler } from './otlp/receiver-http'
-import { ProfileChannelRegistry, type ProfileResult } from './profiles/registry'
+import { ProfileBusyError, ProfileChannelRegistry, type ProfileResult } from './profiles/registry'
 import { ProfileResultStore } from './profiles/store'
 import { buildSafeMeta } from './safe-meta'
 import { parseSpanFilter } from './span-filter'
@@ -31,12 +34,16 @@ import { createRequestGuard, isLoopbackBindHost } from './request-guard'
 import { DEFAULT_MAX_BODY_BYTES, createHttpServer, decodePathSegment, readBody, sendJson, type CollectorOptions, type DynamicHandler, type RouteHandler } from './server'
 
 export type { CollectorOptions }
+export { spansGroupedByApp, type OwnedSpan } from './owned-span'
 export type { SpanStore, SpanFilter, StatusClass, RouteStats, StoredLoadRun, StoredLoadRunSummary } from './store-interface'
 export { SqliteSpanStore } from './store'
 export { InProcessLiveTransport, LiveHub } from './live-hub'
 export type { LiveEvent } from './live-events'
 export type { LiveTransport } from './live/live-transport'
 export { createValkeyLiveTransport } from './live/valkey-transport'
+export { createValkeySharedState } from './live/valkey-shared-state'
+export { createInProcessSharedState } from './live/shared-state'
+export type { SharedState } from './live/shared-state'
 export { IngestProcessor } from './ingest'
 export { attachWebSockets } from './websocket'
 export { resolveStore, type ClickHouseStoreModule, type ResolveStoreOptions } from './store-factory'
@@ -44,7 +51,7 @@ export type { StorageConfig } from './store-factory'
 export { createNoneIngestAuthenticator, createTokenIngestAuthenticator } from './auth/ingest-auth'
 export type { IngestAuthenticator, IngestIdentity, TokenEntry } from './auth/ingest-auth'
 export { createDashboardAuthenticator } from './auth/dashboard-auth'
-export type { DashboardAuthenticator, DashboardIdentity, DashboardAuthConfig } from './auth/dashboard-auth'
+export type { DashboardAuthenticator, DashboardAuthenticatorOptions, DashboardIdentity, DashboardAuthConfig, DashboardSession } from './auth/dashboard-auth'
 export { createKeepAllSampler, createTailSampler } from './sampling/sampler'
 export type { Sampler, TailSamplerOptions } from './sampling/sampler'
 export { createMetrics } from './metrics'
@@ -81,15 +88,22 @@ async function loadRecentSpansWithChildren(store: SpanStore, limit: number): Pro
   return recentSpans.map((span) => ({ span, childSpans: childrenByParent.get(span.id) ?? [] }))
 }
 
+function routeOfAppKey(appName: string, method: string, pattern: string | null): string {
+  return JSON.stringify([appName, method, pattern])
+}
+
 async function countNPlusOneRequestsByRoute(store: SpanStore): Promise<Map<string, number>> {
-  const recentSpans = (await store.recentSpans(N_PLUS_ONE_RECENT_SPAN_WINDOW)).filter((span) => span.routePattern !== null)
-  const childrenByParent = await store.childSpansByParentIds(recentSpans.map((span) => span.id))
+  const spansByApp = await store.recentSpansByApp(N_PLUS_ONE_RECENT_SPAN_WINDOW)
+  const recentSpans = [...spansByApp].flatMap(([appName, spans]) =>
+    spans.filter((span) => span.routePattern !== null).map((span) => ({ appName, span }))
+  )
+  const childrenByParent = await store.childSpansByParentIds(recentSpans.map(({ span }) => span.id))
   const counts = new Map<string, number>()
-  for (const span of recentSpans) {
+  for (const { appName, span } of recentSpans) {
     const childSpans = childrenByParent.get(span.id)
     if (childSpans === undefined || childSpans.length === 0) continue
     if (detectNPlusOne(childSpans).length === 0) continue
-    const key = `${span.method} ${span.routePattern}`
+    const key = routeOfAppKey(appName, span.method, span.routePattern)
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   return counts
@@ -197,8 +211,17 @@ export function createCollector(options: CollectorOptions): Collector {
       'refusing to start: ingest auth is "none" on a non-loopback host; configure production.ingestAuth tokens or set allowInsecure to override (insecure)'
     )
   }
+  const authorizeMetrics = createMetricsAuthorizer(dashboardAuth, options.metricsToken)
+  const transportWarning = plaintextCredentialWarning({
+    isLoopback: isLoopbackBindHost(host),
+    usesTls: options.tls !== undefined,
+    tlsTerminatedUpstream: options.tlsTerminatedUpstream === true,
+    dashboardMode: dashboardAuth.mode,
+    usesIngestTokens: options.ingestAuth !== undefined
+  })
+  if (transportWarning !== null) console.warn(transportWarning)
   const loadRunPolicy = resolveLoadRunPolicy(options.load)
-  const loadRuns = createLoadRunCoordinator(store, hub)
+  const loadRuns = createLoadRunCoordinator(store, hub, options.sharedState ?? createInProcessSharedState())
   const appRegistry = createAppRegistry(hub)
   let spanDataVersion = 0
   let cachedInsights: { version: number; computedAt: number; payload: unknown } | null = null
@@ -208,6 +231,11 @@ export function createCollector(options: CollectorOptions): Collector {
   const routes = new Map<string, RouteHandler>()
   routes.set('GET /health', (request, response) => sendJson(response, 200, { status: 'ok' }))
   routes.set('GET /metrics', async (request, response) => {
+    if (!(await authorizeMetrics(request))) {
+      response.setHeader('www-authenticate', 'Bearer realm="apiscope metrics"')
+      sendJson(response, 401, { error: 'unauthorized', hint: 'send Authorization: Bearer <production.metricsToken> or a dashboard session' })
+      return
+    }
     response.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' })
     response.end(await metrics.render())
   })
@@ -261,7 +289,7 @@ export function createCollector(options: CollectorOptions): Collector {
     const nPlusOneRequestsByRoute = await countNPlusOneRequestsByRoute(store)
     const withIndicator = registryEntries.map((entry) => ({
       ...entry,
-      nPlusOneRequests: nPlusOneRequestsByRoute.get(`${entry.method} ${entry.pattern}`) ?? 0
+      nPlusOneRequests: nPlusOneRequestsByRoute.get(routeOfAppKey(entry.appName, entry.method, entry.pattern)) ?? 0
     }))
     sendJson(response, 200, withIndicator)
   })
@@ -323,7 +351,7 @@ export function createCollector(options: CollectorOptions): Collector {
       return
     }
     try {
-      const { runId } = loadRuns.start(validateLoadRunRequest(parsed, loadRunPolicy))
+      const { runId } = await loadRuns.start(validateLoadRunRequest(parsed, loadRunPolicy))
       sendJson(response, 202, { runId })
     } catch (error) {
       if (error instanceof LoadRunBusyError) sendJson(response, 409, { error: error.message, activeRunId: error.activeRunId })
@@ -351,7 +379,8 @@ export function createCollector(options: CollectorOptions): Collector {
       })
       sendJson(response, 202, { profileId: stored.id })
     } catch (error) {
-      sendJson(response, 400, { error: error instanceof Error ? error.message : 'invalid request' })
+      if (error instanceof ProfileBusyError) sendJson(response, 409, { error: error.message })
+      else sendJson(response, 400, { error: error instanceof Error ? error.message : 'invalid request' })
     }
   })
   const spanDetailHandler: DynamicHandler = async (request, response, url) => {
@@ -434,10 +463,12 @@ export function createCollector(options: CollectorOptions): Collector {
     response.end(Buffer.from(stored.pprofBase64, 'base64'))
     return true
   }
+  const additionalRedactedQueryParams = options.otlpIngest?.additionalRedactedQueryParams ?? []
   const otlpHttpHandler: DynamicHandler | null =
     options.otlpIngest?.http === true
       ? createOtlpHttpHandler({
           appName: options.otlpIngest.appName ?? 'otlp',
+          additionalRedactedQueryParams,
           ingestAuth,
           ingest: (appName, spans, childSpans) => processor.ingestSpans(appName, spans, childSpans)
         })
@@ -470,7 +501,9 @@ export function createCollector(options: CollectorOptions): Collector {
       ? createOtlpGrpcServer({
           host,
           port: options.otlpIngest.grpcPort ?? 4317,
+          ...(options.maxBodyBytes === undefined ? {} : { maxMessageBytes: options.maxBodyBytes }),
           appName: options.otlpIngest.appName ?? 'otlp',
+          additionalRedactedQueryParams,
           ingestAuth,
           ingest: (appName, spans, childSpans) => processor.ingestSpans(appName, spans, childSpans),
           ...(options.tls === undefined ? {} : { tls: options.tls })
@@ -512,6 +545,7 @@ export function createCollector(options: CollectorOptions): Collector {
         server.close((error) => {
           clearTimeout(forceCloseTimer)
           void Promise.resolve(otlpGrpcServer === null ? undefined : otlpGrpcServer.stop())
+            .then(() => loadRuns.close())
             .then(() => store.close())
             .then(() => {
               if (error) reject(error)

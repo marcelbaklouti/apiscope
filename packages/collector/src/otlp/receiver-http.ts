@@ -1,6 +1,7 @@
 import type { ChildSpan, RequestSpan } from '@apiscope/core'
 import type { IngestAuthenticator } from '../auth/ingest-auth'
 import { readRawBody, sendJson, type DynamicHandler } from '../server'
+import { assertDecodableJsonSize } from './limits'
 import { exportRequestToSpans, groupExportRequestByAppName, OtlpValidationError, validateOtlpExportRequest, type OtlpExportTraceServiceRequest } from './mapping'
 import { decodeExportRequest } from './proto'
 
@@ -8,10 +9,12 @@ export interface OtlpHttpHandlerDeps {
   ingest(appName: string, spans: RequestSpan[], childSpans: ChildSpan[]): Promise<void>
   appName?: string
   ingestAuth?: IngestAuthenticator
+  additionalRedactedQueryParams?: string[]
 }
 
 function parseExportRequest(raw: Buffer, isProtobuf: boolean): OtlpExportTraceServiceRequest {
   if (isProtobuf) return decodeExportRequest(raw)
+  assertDecodableJsonSize(raw)
   return validateOtlpExportRequest(JSON.parse(raw.toString('utf8')))
 }
 
@@ -45,7 +48,7 @@ export function createOtlpHttpHandler(deps: OtlpHttpHandlerDeps): DynamicHandler
     try {
       const groups = boundAppName === undefined ? groupExportRequestByAppName(exportRequest, fallbackAppName) : new Map([[boundAppName, exportRequest]])
       for (const [appName, grouped] of groups) {
-        const { spans, childSpans } = exportRequestToSpans(grouped)
+        const { spans, childSpans } = exportRequestToSpans(grouped, deps.additionalRedactedQueryParams)
         await deps.ingest(appName, spans, childSpans)
       }
     } catch {
