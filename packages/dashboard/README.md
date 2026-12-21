@@ -15,7 +15,7 @@ Part of [apiscope](https://github.com/marcelbaklouti/apiscope), a free, local to
 | Key | Area | What you do there |
 | --- | --- | --- |
 | `1` | Now | Read what is wrong right now, ranked, with a fix for each problem |
-| `2` | Requests | Inspect single requests with their queries and outbound calls, filter, replay, copy as cURL or `fetch`, export HAR |
+| `2` | Requests | Inspect single requests with their queries and outbound calls, filter, replay, copy as cURL (bash and zsh, or PowerShell) or `fetch`, export HAR |
 | `3` | Routes | Compare routes by latency, errors and N+1 counts; open one for its spread of durations |
 | `4` | Load | Describe a load test as a sentence, copy it as config, read results against budgets |
 | `5` | System | See what each route calls and where the CPU time goes |

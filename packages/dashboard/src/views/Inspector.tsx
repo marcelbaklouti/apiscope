@@ -3,7 +3,7 @@ import { api, isSpanQueryEmpty } from '../lib/api'
 import { useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
 import { MetricExplainer } from '../components/MetricExplainer'
-import { curlCommand, fetchSnippet, reproducibleRequest } from '../lib/request-snippets'
+import { bashCurlCommand, fetchSnippet, powerShellCurlCommand, reproducibleRequest, type SnippetResult } from '../lib/request-snippets'
 import { editorLabels, editorUrl, parseStack, type EditorChoice } from '../lib/stack-frames'
 import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY, isAnyString, useStoredState } from '../lib/stored-state'
 import { EDITOR_CHOICES, usePreferences } from '../lib/preferences'
@@ -229,13 +229,54 @@ function ErrorDetails({ error }: { error: SpanError }) {
   )
 }
 
+interface CopySnippetButtonProps {
+  label: string
+  snippet: SnippetResult
+  onCopy: (text: string) => void
+  testId: string
+}
+
+function CopySnippetButton({ label, snippet, onCopy, testId }: CopySnippetButtonProps) {
+  return (
+    <button
+      type="button"
+      className="key"
+      disabled={'refusal' in snippet}
+      onClick={() => {
+        if ('text' in snippet) onCopy(snippet.text)
+      }}
+      data-testid={testId}
+    >
+      {label}
+    </button>
+  )
+}
+
 function ReplayPanel({ span }: { span: Span }) {
   const [baseUrl, setBaseUrl] = useStoredState(TARGET_BASE_URL_KEY, DEFAULT_TARGET_BASE_URL, isAnyString)
   const [result, setResult] = useState<ReplayResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [replaying, setReplaying] = useState(false)
   const [copiedLabel, copy] = useCopyFeedback()
-  const request = useMemo(() => reproducibleRequest(span, baseUrl), [span, baseUrl])
+  const { result: reproduction, omittedHeaders, unsafeHeaders, bodyTruncated } = useMemo(() => reproducibleRequest(span, baseUrl), [span, baseUrl])
+  const snippets = useMemo(
+    () =>
+      'refusal' in reproduction
+        ? { bash: reproduction, powerShell: reproduction, fetch: reproduction }
+        : {
+            bash: bashCurlCommand(reproduction.request),
+            powerShell: powerShellCurlCommand(reproduction.request),
+            fetch: fetchSnippet(reproduction.request)
+          },
+    [reproduction]
+  )
+  const curlRefusals =
+    'refusal' in reproduction
+      ? []
+      : [
+          { shell: 'bash and zsh', snippet: snippets.bash },
+          { shell: 'PowerShell', snippet: snippets.powerShell }
+        ].flatMap(({ shell, snippet }) => ('refusal' in snippet ? [`Can’t copy as cURL for ${shell}. ${snippet.refusal}`] : []))
 
   useEffect(() => {
     setResult(null)
@@ -269,22 +310,35 @@ function ReplayPanel({ span }: { span: Span }) {
         <button type="button" className="key primary" onClick={() => void replay()} disabled={replaying} data-testid="replay-button">
           {replaying ? 'Sending' : 'Replay'}
         </button>
-        <button type="button" className="key" onClick={() => copy('curl', curlCommand(request))} data-testid="copy-curl">
-          Copy as cURL
-        </button>
-        <button type="button" className="key" onClick={() => copy('fetch', fetchSnippet(request))} data-testid="copy-fetch">
-          Copy as fetch
-        </button>
+        <CopySnippetButton label="Copy as cURL for bash or zsh" snippet={snippets.bash} onCopy={(text) => copy('cURL for bash or zsh', text)} testId="copy-curl" />
+        <CopySnippetButton
+          label="Copy as cURL for PowerShell"
+          snippet={snippets.powerShell}
+          onCopy={(text) => copy('cURL for PowerShell', text)}
+          testId="copy-curl-powershell"
+        />
+        <CopySnippetButton label="Copy as fetch" snippet={snippets.fetch} onCopy={(text) => copy('fetch', text)} testId="copy-fetch" />
         {copiedLabel !== null && (
           <span className="section-note" role="status">
             {copiedLabel.endsWith('failed') ? copiedLabel : `${copiedLabel} copied`}
           </span>
         )}
       </div>
-      {(request.omittedHeaders.length > 0 || request.bodyTruncated) && (
+      {'refusal' in reproduction && (
+        <p className="note" data-tone="warn" role="status" data-testid="copy-refusal">
+          {reproduction.refusal}
+        </p>
+      )}
+      {curlRefusals.map((refusal) => (
+        <p key={refusal} className="note" data-tone="warn" role="status" data-testid="copy-refusal">
+          {refusal}
+        </p>
+      ))}
+      {(omittedHeaders.length > 0 || unsafeHeaders.length > 0 || bodyTruncated) && (
         <p className="note" data-tone="warn">
-          {request.omittedHeaders.length > 0 && `left out redacted headers: ${request.omittedHeaders.join(', ')}. `}
-          {request.bodyTruncated && 'the captured request body was truncated, the replay sends what was captured.'}
+          {omittedHeaders.length > 0 && `left out redacted headers: ${omittedHeaders.join(', ')}. `}
+          {unsafeHeaders.length > 0 && `left out ${unsafeHeaders.length} malformed ${unsafeHeaders.length === 1 ? 'header' : 'headers'} from copies. `}
+          {bodyTruncated && 'the captured request body was truncated, the replay sends what was captured.'}
         </p>
       )}
       {error !== null && (

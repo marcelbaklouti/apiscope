@@ -160,11 +160,42 @@ test('copy as cURL leaves out redacted headers', async ({ page, context }) => {
   await page.goto('/#/requests/seed-0')
   await expect(page.getByTestId('replay-panel')).toContainText('left out redacted headers: authorization')
   await page.getByTestId('copy-curl').click()
-  await expect(page.getByTestId('replay-panel')).toContainText('curl copied')
+  await expect(page.getByTestId('replay-panel')).toContainText('cURL for bash or zsh copied')
   const copied = await page.evaluate(() => navigator.clipboard.readText())
-  expect(copied).toContain("curl -X 'GET' 'http://localhost:3000/api/users/0'")
+  expect(copied).toContain("curl --globoff -X 'GET' 'http://localhost:3000/api/users/0'")
   expect(copied).toContain("-H 'accept: application/json'")
   expect(copied).not.toContain('authorization')
+  await page.getByTestId('copy-curl-powershell').click()
+  await expect(page.getByTestId('replay-panel')).toContainText('cURL for PowerShell copied')
+  const copiedForPowerShell = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copiedForPowerShell).toContain(`'url = "http://localhost:3000/api/users/0"'`)
+  expect(copiedForPowerShell).toContain('| curl.exe --globoff --config -')
+  expect(copiedForPowerShell).not.toContain('authorization')
+})
+
+test('a captured path that points to another host cannot be copied', async ({ page }) => {
+  await page.route('**/api/spans/seed-0', async (route) => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    await route.fulfill({ response, json: { ...detail, span: { ...detail.span, actualPath: '//127.0.0.1:2375/containers/create' } } })
+  })
+  await page.goto('/#/requests/seed-0')
+  await expect(page.getByTestId('copy-refusal')).toContainText('points to a different host')
+  await expect(page.getByTestId('copy-curl')).toBeDisabled()
+  await expect(page.getByTestId('copy-curl-powershell')).toBeDisabled()
+  await expect(page.getByTestId('copy-fetch')).toBeDisabled()
+})
+
+test('a body PowerShell cannot pass on unchanged is refused for PowerShell only', async ({ page }) => {
+  await page.route('**/api/spans/seed-3', async (route) => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    await route.fulfill({ response, json: { ...detail, span: { ...detail.span, request: { ...detail.span.request, body: '{"city":"Köln"}' } } } })
+  })
+  await page.goto('/#/requests/seed-3')
+  await expect(page.getByTestId('copy-refusal')).toContainText('Can’t copy as cURL for PowerShell')
+  await expect(page.getByTestId('copy-curl-powershell')).toBeDisabled()
+  await expect(page.getByTestId('copy-curl')).toBeEnabled()
 })
 
 test('export HAR link carries the active filters', async ({ page }) => {
