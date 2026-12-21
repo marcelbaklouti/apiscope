@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { useDashboardStore } from '../lib/store'
 import { useHashRoute } from '../lib/router'
 import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY } from '../lib/stored-state'
+import { SignalText } from '../components/Signal'
 import { formatMilliseconds, relativeTime } from '../lib/format'
 import type { ExpectedStatus, RunSummary } from '../lib/types'
 
@@ -244,9 +245,11 @@ export function LoadView() {
               <p>
                 {progress.finished ? (progress.ok ? 'Finished after ' : 'Aborted after ') : 'Running: '}
                 <span className="figure">{progress.snapshot.totalRequests}</span> requests,{' '}
-                <span className="figure" data-status={progress.snapshot.errorCount > 0 ? '5xx' : undefined}>
-                  {progress.snapshot.errorCount}
-                </span>{' '}
+                {progress.snapshot.errorCount > 0 ? (
+                  <SignalText signal="server">{progress.snapshot.errorCount}</SignalText>
+                ) : (
+                  <span className="figure">0</span>
+                )}{' '}
                 failed, p95 <span className="figure">{formatMilliseconds(progress.snapshot.latencyP95)}</span>.
               </p>
               {progress.finished && activeRunId !== null && (

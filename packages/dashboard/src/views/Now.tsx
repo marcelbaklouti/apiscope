@@ -1,24 +1,27 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../lib/api'
 import { useDashboardStore } from '../lib/store'
-import { formatMilliseconds } from '../lib/format'
 import type { Finding } from '../lib/types'
 import { FindingCard } from '../components/FindingCard'
 import { HealthVerdict } from '../components/HealthVerdict'
 import { useTrafficReadouts } from '../components/Scope'
+import { Duration, StatusCode } from '../components/Signal'
 
 const REFRESH_INTERVAL_MS = 4000
-const SEVERITY_RANK: Record<Finding['severity'], number> = { critical: 0, warning: 1, advisory: 2 }
+const URGENCY_GROUPS: Array<{ severity: Finding['severity']; label: string }> = [
+  { severity: 'critical', label: 'Fix now' },
+  { severity: 'warning', label: 'Worth fixing' },
+  { severity: 'advisory', label: 'Good to know' }
+]
 
 function findingKey(finding: Finding): string {
   return JSON.stringify([finding.ruleId, finding.scope.appName, finding.scope.routePattern])
 }
 
-function rankFindings(findings: Finding[]): Finding[] {
-  return findings
-    .map((finding, serverOrder) => ({ finding, serverOrder }))
-    .sort((first, second) => SEVERITY_RANK[first.finding.severity] - SEVERITY_RANK[second.finding.severity] || first.serverOrder - second.serverOrder)
-    .map((entry) => entry.finding)
+function groupByUrgency(findings: Finding[]): Array<{ severity: Finding['severity']; label: string; findings: Finding[] }> {
+  return URGENCY_GROUPS.map((group) => ({ ...group, findings: findings.filter((finding) => finding.severity === group.severity) })).filter(
+    (group) => group.findings.length > 0
+  )
 }
 
 function useAppLabel(): string {
@@ -98,7 +101,7 @@ function Findings(): ReactNode {
 
   const visibleFindings = useMemo(() => {
     if (insights === null) return []
-    return rankFindings(insights.findings.filter((finding) => !dismissed.includes(findingKey(finding))))
+    return insights.findings.filter((finding) => !dismissed.includes(findingKey(finding)))
   }, [insights, dismissed])
 
   const showApp = new Set(insights?.findings.map((finding) => finding.scope.appName)).size > 1
@@ -152,6 +155,8 @@ function Findings(): ReactNode {
       </button>
     ) : null
 
+  const groups = groupByUrgency(visibleFindings)
+
   if (visibleFindings.length === 0) {
     return (
       <>
@@ -172,22 +177,32 @@ function Findings(): ReactNode {
   return (
     <>
       <HealthVerdict findings={visibleFindings} readouts={readouts} appLabel={appLabel} />
-      <ol className="findings" data-testid="insights-list" aria-label="findings, most urgent first">
-        {visibleFindings.map((finding, index) => {
-          const key = findingKey(finding)
-          return (
-            <FindingCard
-              key={key}
-              finding={finding}
-              showApp={showApp}
-              rank={index + 1}
-              expanded={expandedKeys.has(key)}
-              onToggle={() => toggle(key)}
-              onDismiss={() => dismissFinding(key)}
-            />
-          )
-        })}
-      </ol>
+      <div className="finding-groups" data-testid="insights-list">
+        {groups.map((group, groupIndex) => (
+          <section key={group.severity} aria-labelledby={`findings-${group.severity}`}>
+            <h2 className="finding-severity" id={`findings-${group.severity}`} data-testid="finding-severity" data-severity={group.severity}>
+              {group.label} <span className="finding-count">{group.findings.length}</span>
+            </h2>
+            <ol className="findings">
+              {group.findings.map((finding, index) => {
+                const key = findingKey(finding)
+                return (
+                  <FindingCard
+                    key={key}
+                    finding={finding}
+                    showApp={showApp}
+                    rank={index + 1}
+                    isPrimary={groupIndex === 0 && index === 0}
+                    expanded={expandedKeys.has(key)}
+                    onToggle={() => toggle(key)}
+                    onDismiss={() => dismissFinding(key)}
+                  />
+                )
+              })}
+            </ol>
+          </section>
+        ))}
+      </div>
       {restore}
     </>
   )
@@ -204,7 +219,9 @@ function AppsList(): ReactNode {
         <ul className="ledger-list">
           {apps.map((app) => (
             <li key={app.name} data-testid="app-row" data-connected={app.connected}>
-              <span className="ledger-primary">{app.name}</span>
+              <span className="ledger-primary app-name" data-connected={app.connected}>
+                {app.name}
+              </span>
               <span className="ledger-secondary">
                 {app.framework ?? 'unknown framework'} on {app.runtime ?? 'unknown runtime'}, {app.connected ? 'sending' : 'quiet'}
                 {app.droppedCount > 0 && <>, <span data-tone="warn">lost {app.droppedCount} events</span></>}
@@ -234,10 +251,7 @@ function LatestErrors(): ReactNode {
                   <span className="method">{span.method}</span> <span className="path">{span.actualPath}</span>
                 </span>
                 <span className="ledger-secondary">
-                  <span className="figure" data-status="5xx">
-                    {span.statusCode}
-                  </span>{' '}
-                  after <span className="figure">{formatMilliseconds(span.timing.duration)}</span>
+                  <StatusCode code={span.statusCode} /> after <Duration milliseconds={span.timing.duration} />
                 </span>
               </a>
             </li>
@@ -267,8 +281,8 @@ export function Now(): ReactNode {
         <Findings />
       </section>
       <aside className="now-side">
-        <AppsList />
         <LatestErrors />
+        <AppsList />
         <StoredTraffic />
       </aside>
     </div>

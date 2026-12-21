@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { routeDetailPath } from '../lib/router'
 import type { Finding } from '../lib/types'
+import { EvidencePrint } from './RequestPrint'
 
 export interface FindingCardProps {
   finding: Finding
   rank: number
+  isPrimary: boolean
   expanded: boolean
   showApp: boolean
   onToggle(): void
   onDismiss(): void
-}
-
-const SEVERITY_LABEL: Record<Finding['severity'], string> = {
-  critical: 'Fix now',
-  warning: 'Worth fixing',
-  advisory: 'Good to know'
 }
 
 function copyToClipboard(text: string): Promise<void> {
@@ -56,7 +52,7 @@ function evidenceHref(finding: Finding): string {
 }
 
 export function FindingCard(props: FindingCardProps): ReactNode {
-  const { finding, rank, expanded, showApp, onToggle, onDismiss } = props
+  const { finding, rank, isPrimary, expanded, showApp, onToggle, onDismiss } = props
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -80,14 +76,7 @@ export function FindingCard(props: FindingCardProps): ReactNode {
 
   return (
     <li className="finding" data-severity={finding.severity} data-expanded={expanded}>
-      <div className="finding-rank-column">
-        <span className="finding-rank" aria-label={`rank ${rank}`}>
-          {rank}
-        </span>
-        <span className="finding-severity" data-testid="finding-severity" data-severity={finding.severity}>
-          {SEVERITY_LABEL[finding.severity]}
-        </span>
-      </div>
+      <EvidencePrint spanId={finding.evidence.spanIds[0]} />
       <div className="finding-main">
         <h3 className="finding-title" data-testid="finding-title">
           {finding.title}
@@ -97,39 +86,39 @@ export function FindingCard(props: FindingCardProps): ReactNode {
         <p className="finding-impact" data-testid="finding-impact">
           {finding.impact.humanized}
         </p>
-        <p className="finding-why">{finding.whatAndWhy}</p>
-        <div className="finding-actions">
-          <button type="button" className="key" data-testid="finding-toggle" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}>
-            {expanded ? 'Hide the fix' : 'Show the fix'}
-          </button>
-          <a className="text-link" data-testid="finding-evidence" href={evidenceHref(finding)}>
-            Open the requests behind this
-          </a>
-          <button type="button" className="text-button finding-dismiss" data-testid="finding-dismiss" onClick={onDismiss}>
-            Not now
-          </button>
-        </div>
-        {expanded && (
-          <div className="finding-body" id={bodyId}>
-            <p>{finding.fix.explanation}</p>
-            {finding.fix.codeSnippet !== undefined && (
-              <div className="code-with-action">
-                <pre className="glass code" data-testid="finding-snippet">
-                  <code>{finding.fix.codeSnippet}</code>
-                </pre>
-                <button type="button" className="key" data-testid="finding-copy" onClick={handleCopy}>
-                  {copied ? <span data-testid="finding-copied">Copied</span> : 'Copy the fix'}
-                </button>
-              </div>
-            )}
-            {finding.fix.docsUrl !== undefined && (
-              <a className="text-link" href={finding.fix.docsUrl} target="_blank" rel="noreferrer">
-                Read the docs for this fix
-              </a>
-            )}
-          </div>
-        )}
       </div>
+      <div className="finding-actions">
+        <button type="button" className={isPrimary ? 'key primary' : 'key'} data-testid="finding-toggle" aria-expanded={expanded} aria-controls={bodyId} onClick={onToggle}>
+          {expanded ? 'Hide the fix' : 'Show the fix'}
+        </button>
+        <a className="text-link" data-testid="finding-evidence" href={evidenceHref(finding)}>
+          See the evidence
+        </a>
+        <button type="button" className="text-button finding-dismiss" data-testid="finding-dismiss" onClick={onDismiss}>
+          Hide
+        </button>
+      </div>
+      {expanded && (
+        <div className="finding-body" id={bodyId}>
+          <p className="finding-why">{finding.whatAndWhy}</p>
+          <p>{finding.fix.explanation}</p>
+          {finding.fix.codeSnippet !== undefined && (
+            <div className="code-with-action">
+              <pre className="glass code" data-testid="finding-snippet">
+                <code>{finding.fix.codeSnippet}</code>
+              </pre>
+              <button type="button" className="key" data-testid="finding-copy" onClick={handleCopy}>
+                {copied ? <span data-testid="finding-copied">Copied</span> : 'Copy the fix'}
+              </button>
+            </div>
+          )}
+          {finding.fix.docsUrl !== undefined && (
+            <a className="text-link" href={finding.fix.docsUrl} target="_blank" rel="noreferrer">
+              Read the docs for this fix
+            </a>
+          )}
+        </div>
+      )}
     </li>
   )
 }

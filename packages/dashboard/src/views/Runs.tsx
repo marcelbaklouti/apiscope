@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { api } from '../lib/api'
-import { formatMilliseconds, statusClass } from '../lib/format'
+import { SignalText, StatusCode } from '../components/Signal'
+import { formatMilliseconds } from '../lib/format'
 import type { RunDetail, RunSummary } from '../lib/types'
 
 function formatAssertionValue(name: string, value: number): string {
@@ -55,7 +56,7 @@ function PercentileLadder({ detail }: { detail: RunDetail }): ReactNode {
         <div className="ladder-row" key={label}>
           <span className="ladder-label">{label}</span>
           <span className="ladder-track">
-            <span className="ladder-bar" style={{ width: `${Math.max((value / ceiling) * 100, 0.5)}%` }} />
+            <span className="ladder-bar" data-over-budget={label === 'p95' && budget !== null && value > budget} style={{ width: `${Math.max((value / ceiling) * 100, 0.5)}%` }} />
             {budget !== null && label === 'p95' && (
               <span className="ladder-budget" style={{ left: `${(budget / ceiling) * 100}%` }}>
                 <span className="ladder-budget-label">budget {formatMilliseconds(budget)}</span>
@@ -117,9 +118,11 @@ function Comparison({ detail, runs }: { detail: RunDetail; runs: RunSummary[] })
                   <td>{quantileName}</td>
                   <td className="num">{formatMilliseconds(detail.result.latency[quantileName])}</td>
                   <td className="num">{formatMilliseconds(compare.result.latency[quantileName])}</td>
-                  <td className="num" data-status={delta > 0 ? '5xx' : '2xx'}>
-                    {delta > 0 ? 'slower by ' : 'faster by '}
-                    {formatMilliseconds(Math.abs(delta))}
+                  <td className="num">
+                    <span data-tone={delta > 0 ? 'warn' : 'pass'}>
+                      {delta > 0 ? 'slower by ' : 'faster by '}
+                      {formatMilliseconds(Math.abs(delta))}
+                    </span>
                   </td>
                 </tr>
               )
@@ -178,10 +181,7 @@ export function Runs({ runId }: { runId: string }) {
           per second.{' '}
           {detail.result.errorRate > 0 ? (
             <>
-              <span className="figure" data-status="5xx">
-                {(detail.result.errorRate * 100).toFixed(2)}%
-              </span>{' '}
-              of them failed.
+              <SignalText signal="server">{(detail.result.errorRate * 100).toFixed(2)}%</SignalText> of them failed.
             </>
           ) : (
             <>None failed.</>
@@ -193,10 +193,6 @@ export function Runs({ runId }: { runId: string }) {
             {(detail.result.droppedRequests ?? 0).toLocaleString()} requests were never sent, because the app fell too far behind the planned rate.
           </p>
         )}
-        <p className="detail-footnote">
-          Generator health: event loop lag p99 <span className="figure">{formatMilliseconds(detail.result.workerHealth.eventLoopLagP99Ms)}</span>, largest send delay{' '}
-          <span className="figure">{formatMilliseconds(detail.result.workerHealth.maxScheduleDeviationMs)}</span>.
-        </p>
         <div className="detail-actions">
           <a className="key" href={`#/requests/run/${detail.result.runId}`} data-testid="view-run-spans">
             Show the requests of this run
@@ -204,12 +200,6 @@ export function Runs({ runId }: { runId: string }) {
         </div>
       </header>
       <div className="split">
-        <section aria-labelledby="latency-heading">
-          <h2 id="latency-heading" className="section-title">
-            Latency by percentile
-          </h2>
-          <PercentileLadder detail={detail} />
-        </section>
         <section aria-labelledby="budget-heading">
           <h2 id="budget-heading" className="section-title">
             Budgets
@@ -235,8 +225,8 @@ export function Runs({ runId }: { runId: string }) {
                     </td>
                     <td className="num">{formatAssertionValue(outcome.name, outcome.limit)}</td>
                     <td className="num">{formatAssertionValue(outcome.name, outcome.actual)}</td>
-                    <td className="num" data-status={outcome.passed ? '2xx' : '5xx'}>
-                      {outcome.passed ? 'kept' : 'broken'}
+                    <td className="num">
+                      <span data-tone={outcome.passed ? 'pass' : 'fail'}>{outcome.passed ? 'kept' : 'broken'}</span>
                     </td>
                   </tr>
                 ))}
@@ -248,10 +238,7 @@ export function Runs({ runId }: { runId: string }) {
             {statusEntries.length === 0 && <li>No responses.</li>}
             {statusEntries.map(([status, count]) => (
               <li key={status}>
-                <span className="figure" data-status={statusClass(Number(status))}>
-                  {status}
-                </span>{' '}
-                <span className="figure">{count}</span>
+                <span className="figure">{count.toLocaleString()}</span> answered <StatusCode code={Number(status)} />
               </li>
             ))}
             {detail.result.transportErrorCount > 0 && (
@@ -265,6 +252,12 @@ export function Runs({ runId }: { runId: string }) {
               </li>
             )}
           </ul>
+        </section>
+        <section aria-labelledby="latency-heading">
+          <h2 id="latency-heading" className="section-title">
+            Latency by percentile
+          </h2>
+          <PercentileLadder detail={detail} />
         </section>
       </div>
       <section aria-labelledby="targets-heading">
@@ -288,8 +281,8 @@ export function Runs({ runId }: { runId: string }) {
                 <tr key={target.label}>
                   <td className="path">{target.label}</td>
                   <td className="num">{target.count}</td>
-                  <td className="num" data-status={(target.errorRate ?? 0) > 0 ? '5xx' : undefined}>
-                    {((target.errorRate ?? 0) * 100).toFixed(2)}%
+                  <td className="num">
+                    {(target.errorRate ?? 0) > 0 ? <SignalText signal="server">{((target.errorRate ?? 0) * 100).toFixed(2)}%</SignalText> : 'none'}
                   </td>
                   <td className="num">{formatMilliseconds(target.p50 ?? 0)}</td>
                   <td className="num">{formatMilliseconds(target.p95)}</td>
@@ -301,6 +294,10 @@ export function Runs({ runId }: { runId: string }) {
         </div>
       </section>
       <Comparison detail={detail} runs={runs} />
+      <p className="detail-footnote">
+        Generator health: event loop lag p99 <span className="figure">{formatMilliseconds(detail.result.workerHealth.eventLoopLagP99Ms)}</span>, largest send delay{' '}
+        <span className="figure">{formatMilliseconds(detail.result.workerHealth.maxScheduleDeviationMs)}</span>.
+      </p>
     </div>
   )
 }

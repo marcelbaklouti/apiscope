@@ -7,13 +7,13 @@ Works with Next.js (App and Pages Router), Express, Fastify, NestJS and Hono.
 [![npm](https://img.shields.io/npm/v/apiscope.svg)](https://www.npmjs.com/package/apiscope)
 [![license](https://img.shields.io/npm/l/apiscope.svg)](LICENSE)
 
-![The Now area: a live latency scope on top, then a ranked list of problems found in your traffic, each with a fix](docs/screenshots/insights.png)
+![The Now area: one line per route, each stroke a request, failures pointing down in red, then the problems found in your traffic with a fix for each](docs/screenshots/insights.png)
 
 ## Why use it
 
 When an endpoint is slow, you usually have to guess: is it the database, an outbound call, the payload size, or the code itself? apiscope answers that question while you develop.
 
-- **See each request in detail.** Headers, body, status, timing, and every database query and outbound `fetch` it made, drawn as a waterfall.
+- **See each request in detail.** Headers, body, status, timing, and every database query and outbound `fetch` it made, drawn as blue bars above the request's line.
 - **Get told what to fix.** apiscope reads your traffic and lists concrete problems: N+1 queries, uncompressed responses, missing cache headers, slow routes, error hotspots. Each comes with a code snippet for your framework.
 - **Measure under load, correctly.** The load generator runs outside your app process and measures latency from the moment a request *should* have been sent, so slow responses can't hide behind each other.
 - **Stop regressions in CI.** Write latency and error budgets in a config file. `apiscope ci` fails the build when a change breaks them.
@@ -159,27 +159,43 @@ The adapter sends data in the background after the response has gone out, so the
 
 ## The dashboard
 
-The dashboard is laid out like a measuring instrument. A live latency scope runs across the top of every page: each dot is one request, plotted by when it arrived and how long it took. A ring marks a client error, a diamond a server error. Click a mark to open that request.
+The top of the dashboard draws your API live. Every route has its own line, and every request is one stroke on it:
 
-Below the scope are five areas, each on a number key:
+- **Up** means the request was answered. The taller the stroke, the longer it took.
+- **Down** means it failed with a server error.
+
+So a route that fails, slows down or goes quiet is visible without reading a number. Click a stroke to open that request.
+
+Every state has one colour and one shape, the same on every page:
+
+| Mark | Meaning |
+|---|---|
+| Green dot | Answered normally |
+| Yellow triangle | Slow |
+| Yellow ring | Client error (4xx) |
+| Red diamond | Server error (5xx) |
+| Blue, solid | Database call |
+| Violet, hatched | HTTP call to another service |
+
+Five areas sit on the number keys:
 
 | Key | Area | What you do there |
 |---|---|---|
 | `1` | **Now** | Read what is wrong right now, ranked, with a fix for each problem |
 | `2` | **Requests** | Inspect single requests, filter, replay, export |
 | `3` | **Routes** | Compare routes by latency, errors and N+1 counts |
-| `4` | **Load** | Start a load test and read its results |
+| `4` | **Load tests** | Start a load test and read its results |
 | `5` | **System** | See what each route calls and where the CPU time goes |
 
 `⌘K` (or `Ctrl K`) jumps anywhere. `j` and `k` move through lists.
 
 ### Requests: one request, everything inside it
 
-Click a request to see its queries and outbound calls on a timeline. Repeated queries are flagged as N+1. Use **replay** to send the same request again, or copy it as cURL (for bash, zsh or PowerShell) or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
+Click a request to see it as a single line from start to finish: database calls stand above it, calls to other services hang below it, and gaps are your own code. A row of equal blue bars is an N+1 query. Under the line, each call is listed with its duration. Use **replay** to send the same request again, or copy it as cURL (for bash, zsh or PowerShell) or `fetch`. Redacted headers such as `authorization` and `cookie` are left out of copies.
 
-![A request with an N+1 query: 12 identical SELECT statements inside one request, drawn as a waterfall](docs/screenshots/inspector-n-plus-one.png)
+![A request with an N+1 query: 12 identical SELECT statements inside one request, drawn as blue bars above the request's line](docs/screenshots/inspector-n-plus-one.png)
 
-Filter by method, route, status (`5xx`, `404`), path text, minimum duration, or errors only. Filters search everything stored, not only what is on screen. **Pause** freezes the list while you read, **export HAR** downloads the filtered requests, **clear** deletes them.
+Filter by method, route, status (`5xx`, `404`), path text, minimum duration, or by state (server errors, client errors, slow). Filters search everything stored, not only what is on screen. **Pause** freezes the list while you read, **export HAR** downloads the filtered requests, **delete all** removes everything stored.
 
 ### Errors with their stack trace
 
@@ -189,11 +205,11 @@ Failed requests show the error name, message and stack. Each frame in your own c
 
 ### Routes
 
-Every route your app defines, found from the framework itself, with request count, errors, p50/p95/p99 latency, a trend line, and N+1 counts.
+Every route your app defines, found from the framework itself, with its request count, failures, typical and slowest durations, its last 40 requests, and how many requests repeat a query. Routes that fail or are slow come first.
 
 ![Routes table with latency percentiles per route](docs/screenshots/routes.png)
 
-### Load
+### Load tests
 
 Describe a run as a sentence (method, path, rate, duration, warm-up, which statuses count as success, the p95 budget) and copy the matching config. Each finished run shows latency percentiles against its budgets, the status codes that came back, and results per target.
 
@@ -205,7 +221,7 @@ Describe a run as a sentence (method, path, rate, duration, warm-up, which statu
 
 ![Dependency graph: routes on the left, the databases and services they call on the right](docs/screenshots/system.png)
 
-**Settings** (top right) holds the theme, the scope's phosphor glow, your editor for stack links, and the resolved config.
+**Settings** (top right) holds the theme, whether new requests light up, your editor for stack links, and the resolved config.
 
 ## Load testing and CI
 

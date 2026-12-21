@@ -6,7 +6,7 @@ See every request your JavaScript API handles, find out why it is slow or failin
 
 Works with Next.js (App and Pages Router), Express, Fastify, NestJS and Hono.
 
-![The apiscope dashboard: a live latency scope and a ranked list of problems found in your traffic](https://raw.githubusercontent.com/marcelbaklouti/apiscope/main/docs/screenshots/insights.png)
+![The apiscope dashboard: one line per route with every request as a stroke, and the problems found in your traffic](https://raw.githubusercontent.com/marcelbaklouti/apiscope/main/docs/screenshots/insights.png)
 
 This package is the command-line tool. It starts the local collector and dashboard, runs load tests and CI checks, generates load scenarios from real traffic and serves an MCP server for coding agents. Your app also needs the adapter for its framework.
 

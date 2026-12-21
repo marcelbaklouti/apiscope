@@ -70,9 +70,11 @@ describe('GET /api/insights', () => {
       rulesRun: string[]
       insufficientData: boolean
       advisorEnabled: boolean
+      slowRequestMs: number
       windowSampleSize: number
     }
     expect(body.advisorEnabled).toBe(true)
+    expect(body.slowRequestMs).toBe(500)
     expect(body.insufficientData).toBe(false)
     expect(body.windowSampleSize).toBe(40)
     expect(body.findings.some((finding) => finding.ruleId === 'uncompressed-responses')).toBe(true)

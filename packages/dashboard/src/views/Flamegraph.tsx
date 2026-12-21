@@ -59,6 +59,9 @@ function FlameRow({
   onHover: (frame: PositionedFrame | null) => void
 }) {
   const widthPercent = Math.max(frame.width * 100, 0.05)
+  const ownValue = frame.node.value - frame.node.children.reduce((sum, child) => sum + child.value, 0)
+  const ownShareOfView = (ownValue / Math.max(frame.node.value, 1)) * frame.width
+  const heatPercent = Math.round(Math.min(ownShareOfView * 2, 1) * 100)
   return (
     <div
       data-testid="flamegraph-frame"
@@ -77,7 +80,8 @@ function FlameRow({
         left: `${frame.start * 100}%`,
         width: `${widthPercent}%`,
         top: frame.depth * FRAME_ROW_HEIGHT,
-        height: FRAME_ROW_HEIGHT - 2
+        height: FRAME_ROW_HEIGHT - 2,
+        backgroundColor: `color-mix(in oklab, var(--flame-hot) ${heatPercent}%, var(--flame-cool))`
       }}
     >
       {frame.node.name}

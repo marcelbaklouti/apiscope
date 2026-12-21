@@ -86,22 +86,22 @@ test('requests visual snapshot dark and light', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/#/requests/seed-4')
   await expect(page.getByTestId('span-detail-title')).toBeVisible()
-  await expect(page).toHaveScreenshot('requests-dark.png', { mask: [page.getByTestId('latency-strip')] })
+  await expect(page).toHaveScreenshot('requests-dark.png', { mask: [page.locator('.front'), page.locator('.verdict-lede')] })
   await page.getByTestId('open-settings').click()
   await page.getByRole('group', { name: 'theme' }).getByRole('button', { name: 'Paper' }).click()
   await page.keyboard.press('Escape')
-  await expect(page).toHaveScreenshot('requests-light.png', { mask: [page.getByTestId('latency-strip')] })
+  await expect(page).toHaveScreenshot('requests-light.png', { mask: [page.locator('.front'), page.locator('.verdict-lede')] })
 })
 
 test('now visual snapshot dark and light (desktop)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/#/now')
   await expect(page.getByTestId('health-verdict')).toBeVisible()
-  await expect(page).toHaveScreenshot('now-desktop-dark.png', { mask: [page.getByTestId('latency-strip')] })
+  await expect(page).toHaveScreenshot('now-desktop-dark.png', { mask: [page.locator('.front'), page.locator('.verdict-lede')] })
   await page.getByTestId('open-settings').click()
   await page.getByRole('group', { name: 'theme' }).getByRole('button', { name: 'Paper' }).click()
   await page.keyboard.press('Escape')
-  await expect(page).toHaveScreenshot('now-desktop-light.png', { mask: [page.getByTestId('latency-strip')] })
+  await expect(page).toHaveScreenshot('now-desktop-light.png', { mask: [page.locator('.front'), page.locator('.verdict-lede')] })
 })
 
 test('now visual snapshot mobile', async ({ page }) => {
@@ -109,7 +109,7 @@ test('now visual snapshot mobile', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/#/now')
   await expect(page.getByTestId('health-verdict')).toBeVisible()
-  await expect(page).toHaveScreenshot('now-mobile-dark.png', { mask: [page.getByTestId('latency-strip')] })
+  await expect(page).toHaveScreenshot('now-mobile-dark.png', { mask: [page.locator('.front'), page.locator('.verdict-lede')] })
 })
 
 test('inspector deep link shows waterfall, payload and redaction badge', async ({ page }) => {
@@ -310,4 +310,142 @@ test('every area is reachable from the softkeys', async ({ page }) => {
     await page.getByRole('navigation', { name: 'areas' }).first().getByRole('link', { name: label }).click()
     await expect(page).toHaveURL(pattern)
   }
+})
+
+const SIGNAL_COLOURS = {
+  dark: { ok: 'rgb(63, 207, 142)', warn: 'rgb(255, 194, 51)', fail: 'rgb(255, 106, 95)' },
+  light: { ok: 'rgb(11, 122, 75)', warn: 'rgb(176, 112, 0)', fail: 'rgb(196, 35, 27)' }
+} as const
+
+const markOf = (element: Element) => {
+  const style = getComputedStyle(element, '::before')
+  return { fill: style.backgroundColor, border: style.borderTopColor, shape: style.clipPath, radius: style.borderTopLeftRadius }
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`request states differ by colour and by shape in the ${theme} theme`, async ({ page }) => {
+    await page.addInitScript((value) => localStorage.setItem('apiscope-theme', value), theme)
+    await page.goto('/#/requests')
+    const list = page.getByTestId('span-list')
+    const ok = await list.locator('[data-signal="ok"]').first().evaluate(markOf)
+    const client = await list.locator('[data-signal="client"]').first().evaluate(markOf)
+    const server = await list.locator('[data-signal="server"]').first().evaluate(markOf)
+    expect(ok.fill).toBe(SIGNAL_COLOURS[theme].ok)
+    expect(ok.radius).toBe('50%')
+    expect(client.border).toBe(SIGNAL_COLOURS[theme].warn)
+    expect(client.fill).toBe('rgba(0, 0, 0, 0)')
+    expect(server.fill).toBe(SIGNAL_COLOURS[theme].fail)
+    expect(server.shape).toContain('polygon')
+  })
+
+  test(`all visible text keeps a readable contrast in the ${theme} theme`, async ({ page }) => {
+    await page.addInitScript((value) => localStorage.setItem('apiscope-theme', value), theme)
+    for (const path of ['/#/now', '/#/requests/seed-5', '/#/requests/seed-4', '/#/routes', '/#/load', '/#/system/dependencies']) {
+      await page.goto('about:blank')
+      await page.goto(path)
+      await expect(page.getByTestId('connection')).toHaveAttribute('data-connected', 'true')
+      await page.waitForTimeout(500)
+      const unreadable = await page.evaluate(() => {
+        type Colour = [number, number, number, number]
+        const canvas = document.createElement('canvas')
+        canvas.width = 1
+        canvas.height = 1
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        const parse = (value: string): Colour => {
+          if (context === null) return [0, 0, 0, 0]
+          context.clearRect(0, 0, 1, 1)
+          context.fillStyle = value
+          context.fillRect(0, 0, 1, 1)
+          const [red = 0, green = 0, blue = 0, alpha = 0] = context.getImageData(0, 0, 1, 1).data
+          return [red, green, blue, alpha / 255]
+        }
+        const over = (front: Colour, back: Colour): Colour => {
+          const mix = (index: 0 | 1 | 2) => front[index] * front[3] + back[index] * (1 - front[3])
+          return [mix(0), mix(1), mix(2), 1]
+        }
+        const backgroundOf = (element: Element | null): Colour => {
+          if (element === null) return [255, 255, 255, 1]
+          const own = parse(getComputedStyle(element).backgroundColor)
+          return own[3] >= 1 ? own : over(own, backgroundOf(element.parentElement))
+        }
+        const luminance = (colour: Colour) => {
+          const channel = (value: number) => {
+            const share = value / 255
+            return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4
+          }
+          return 0.2126 * channel(colour[0]) + 0.7152 * channel(colour[1]) + 0.0722 * channel(colour[2])
+        }
+        const problems: string[] = []
+        for (const element of document.querySelectorAll('body *')) {
+          const ownText = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent?.trim()).join('')
+          if (ownText === '' || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || element.closest(':disabled') !== null) continue
+          const background = backgroundOf(element)
+          const text = over(parse(getComputedStyle(element).color), background)
+          const [lighter, darker] = [luminance(text), luminance(background)].sort((first, second) => second - first) as [number, number]
+          const ratio = (lighter + 0.05) / (darker + 0.05)
+          if (ratio < 4.5) problems.push(`${ratio.toFixed(2)} ${element.className} ${ownText.slice(0, 40)}`)
+        }
+        return [...new Set(problems)]
+      })
+      expect(unreadable, path).toEqual([])
+    }
+  })
+}
+
+test('findings are grouped by urgency with the most urgent group first', async ({ page }) => {
+  await page.route('**/api/insights', async (route) => {
+    const response = await route.fetch()
+    const insights = await response.json()
+    const severities = ['advisory', 'critical', 'warning']
+    const findings = insights.findings.map((finding: object, index: number) => ({ ...finding, severity: severities[index % severities.length] }))
+    await route.fulfill({ response, json: { ...insights, findings } })
+  })
+  await page.goto('/#/now')
+  await expect(page.getByTestId('insights-list')).toBeVisible()
+  const order = await page.getByTestId('finding-severity').evaluateAll((elements) => elements.map((element) => element.getAttribute('data-severity')))
+  expect(order).toEqual(['critical', 'warning', 'advisory'])
+})
+
+test('the traffic summary counts each state and opens the matching requests', async ({ page }) => {
+  await page.goto('/#/now')
+  await page.getByTestId('traffic-summary').getByRole('button', { name: /server error/ }).click()
+  await expect(page).toHaveURL(/#\/requests$/)
+  await expect(page.getByRole('group', { name: 'state filter' }).getByRole('button', { name: 'Server errors' })).toHaveAttribute('aria-pressed', 'true')
+  const rows = page.getByTestId('span-list').locator('tbody tr')
+  await expect(rows).toHaveCount(1)
+  await page.getByTestId('traffic-summary').getByRole('button', { name: /slow/ }).click()
+  await expect(rows).toHaveCount(25)
+  await page.getByRole('group', { name: 'state filter' }).getByRole('button', { name: 'Client errors' }).click()
+  await expect(rows).toHaveCount(1)
+})
+
+test('routes that need attention are listed first', async ({ page }) => {
+  await page.goto('/#/routes')
+  const firstRow = page.locator('tbody tr').first()
+  await expect(firstRow).toContainText('/api/users/:id')
+  await expect(firstRow.locator('span[data-signal="server"]')).toHaveText('1')
+  await expect(page.locator('tr', { has: page.getByText('/api/report', { exact: true }) }).locator('[data-signal="slow"]').first()).toBeVisible()
+})
+
+test('the scope draws one line per route and names the failing one', async ({ page }) => {
+  await page.goto('/#/now')
+  const lanes = page.getByTestId('scope-lane')
+  await expect(lanes).toHaveCount(3)
+  await expect(lanes.filter({ hasText: '/api/users/:id' })).toContainText('1 failed')
+  await expect(lanes.filter({ hasText: '/api/orders' })).not.toContainText('failed')
+  await lanes.filter({ hasText: '/api/report' }).getByRole('link').click()
+  await expect(page).toHaveURL(/#\/routes\/GET\/%2Fapi%2Freport$/)
+  await expect(lanes).toHaveCount(1)
+})
+
+test('a request print shows each database call above and each HTTP call below its line', async ({ page }) => {
+  await page.goto('/#/requests/seed-4')
+  const print = page.getByTestId('request-print')
+  await expect(print).toHaveAttribute('aria-label', /7 database and 0 HTTP calls/)
+  await expect(print.locator('[data-kind="db"]')).toHaveCount(7)
+  await page.goto('/#/requests/seed-0')
+  await expect(print).toHaveAttribute('aria-label', /0 database and 1 HTTP calls/)
+  const line = await print.locator('.print-line').boundingBox()
+  const call = await print.locator('[data-kind="fetch"]').boundingBox()
+  expect(call?.y).toBeGreaterThanOrEqual((line?.y ?? 0) + (line?.height ?? 0) - 0.5)
 })

@@ -1,321 +1,157 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { useHashRoute } from '../lib/router'
+import { routeDetailPath, useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
 import { prefersReducedMotion, usePreferences } from '../lib/preferences'
-import { formatMilliseconds, quantile, statusClass, type StatusClass } from '../lib/format'
+import { formatMilliseconds, quantile, requestSignal, type Signal } from '../lib/format'
+import { durationShare, lanesOf, type Lane } from '../lib/lanes'
 import type { Span } from '../lib/types'
+import { Duration, SignalText, StatusCode, useSlowRequestMs } from './Signal'
 
 export const SCOPE_WINDOW_MS = 60000
-const PERSISTENCE_MS = 2600
-const FAST_FRAME_MS = 66
-const IDLE_FRAME_MS = 1000
-const MIN_DURATION_MS = 0.5
-const MAX_DURATION_MS = 10000
-const DECADES = [1, 10, 100, 1000, 10000]
-const TRACE_BUCKET_MS = 3000
-const TRACE_MIN_SAMPLES = 3
-const MIN_TIME_LABEL_SPACING_PX = 64
+const FRESH_MS = 1400
+const FAST_FRAME_MS = 50
+const IDLE_FRAME_MS = 500
+const MAX_LANES = 5
+const REFRESH_READOUTS_MS = 2000
+const NARROW_WIDTH_PX = 760
+const HIT_DISTANCE_PX = 8
 
-type ScopeSize = 'hero' | 'compact'
-
-interface ScopeGeometry {
-  height: number
-  left: number
-  right: number
-  top: number
-  bottom: number
-  showTimeLabels: boolean
-  labeledDecades: number[]
+interface LaneGeometry {
+  laneHeight: number
+  baseline: number
+  rise: number
+  fall: number
 }
 
-const GEOMETRY: Record<ScopeSize, ScopeGeometry> = {
-  hero: { height: 260, left: 52, right: 112, top: 18, bottom: 30, showTimeLabels: true, labeledDecades: DECADES },
-  compact: { height: 112, left: 52, right: 112, top: 12, bottom: 12, showTimeLabels: false, labeledDecades: [1, 100, 10000] }
-}
+const WIDE_LANE: LaneGeometry = { laneHeight: 70, baseline: 48, rise: 46, fall: 14 }
+const NARROW_LANE: LaneGeometry = { laneHeight: 86, baseline: 64, rise: 38, fall: 13 }
 
-interface PlottedPoint {
+interface PlottedStroke {
   x: number
-  y: number
+  tip: number
+  laneIndex: number
   span: Span
 }
 
 interface Palette {
-  glass: string
-  phosphor: string
-  phosphorSecondary: string
-  phosphorLabel: string
-  grid: string
-  glow: number
+  line: string
+  strong: string
+  signals: Record<Signal, string>
 }
 
-function readPalette(): Palette {
-  const styles = getComputedStyle(document.documentElement)
+function readPalette(canvas: HTMLCanvasElement): Palette {
+  const styles = getComputedStyle(canvas)
   const read = (name: string) => styles.getPropertyValue(name).trim()
   return {
-    glass: read('--glass'),
-    phosphor: read('--phosphor'),
-    phosphorSecondary: read('--phosphor-2'),
-    phosphorLabel: read('--phosphor-3'),
-    grid: read('--phosphor-grid'),
-    glow: Number.parseFloat(read('--glow-strength')) || 0
+    line: read('--grid'),
+    strong: read('--text'),
+    signals: { ok: read('--ok'), slow: read('--warn'), client: read('--warn'), server: read('--fail') }
   }
 }
 
-function setLabelFont(context: CanvasRenderingContext2D, weight: number, size: number): void {
-  context.font = `${weight} ${size}px "Archivo Variable", system-ui, sans-serif`
-  if ('fontStretch' in context) context.fontStretch = 'semi-condensed'
-}
-
-function durationToY(durationMs: number, geometry: ScopeGeometry): number {
-  const clamped = Math.min(Math.max(durationMs, MIN_DURATION_MS), MAX_DURATION_MS)
-  const minLog = Math.log10(MIN_DURATION_MS)
-  const maxLog = Math.log10(MAX_DURATION_MS)
-  const share = (Math.log10(clamped) - minLog) / (maxLog - minLog)
-  const plotHeight = geometry.height - geometry.top - geometry.bottom
-  return geometry.top + plotHeight - share * plotHeight
-}
-
-function decadeLabel(milliseconds: number): string {
-  return milliseconds >= 1000 ? `${milliseconds / 1000} s` : `${milliseconds} ms`
-}
-
-function drawMark(context: CanvasRenderingContext2D, x: number, y: number, kind: StatusClass, color: string): void {
-  context.fillStyle = color
-  context.strokeStyle = color
-  if (kind === '5xx') {
-    context.beginPath()
-    context.moveTo(x, y - 4.2)
-    context.lineTo(x + 4.2, y)
-    context.lineTo(x, y + 4.2)
-    context.lineTo(x - 4.2, y)
+function drawHead(context: CanvasRenderingContext2D, x: number, y: number, signal: Signal): void {
+  context.beginPath()
+  if (signal === 'server') {
+    context.moveTo(x, y - 5)
+    context.lineTo(x + 5, y)
+    context.lineTo(x, y + 5)
+    context.lineTo(x - 5, y)
     context.closePath()
     context.fill()
-    return
-  }
-  if (kind === '4xx') {
-    context.lineWidth = 1.4
-    context.beginPath()
-    context.arc(x, y, 2.9, 0, Math.PI * 2)
+  } else if (signal === 'slow') {
+    context.moveTo(x, y - 4)
+    context.lineTo(x + 4.5, y + 4)
+    context.lineTo(x - 4.5, y + 4)
+    context.closePath()
+    context.fill()
+  } else if (signal === 'client') {
+    context.lineWidth = 2
+    context.arc(x, y, 3.2, 0, Math.PI * 2)
     context.stroke()
-    return
   }
-  context.beginPath()
-  context.arc(x, y, 2, 0, Math.PI * 2)
-  context.fill()
-}
-
-function drawCursor(
-  context: CanvasRenderingContext2D,
-  label: string,
-  value: number | null,
-  geometry: ScopeGeometry,
-  width: number,
-  color: string,
-  labelOffset: number
-): void {
-  if (value === null) return
-  const y = Math.round(durationToY(value, geometry)) + 0.5
-  context.save()
-  context.strokeStyle = color
-  context.globalAlpha = 0.55
-  context.setLineDash([2, 5])
-  context.beginPath()
-  context.moveTo(geometry.left, y)
-  context.lineTo(width - geometry.right + 4, y)
-  context.stroke()
-  context.restore()
-  context.fillStyle = color
-  setLabelFont(context, 600, 12)
-  context.textBaseline = 'middle'
-  context.textAlign = 'left'
-  context.fillText(`${label} ${formatMilliseconds(value)}`, width - geometry.right + 14, y + labelOffset)
-}
-
-function drawTailTrace(
-  context: CanvasRenderingContext2D,
-  spans: Span[],
-  geometry: ScopeGeometry,
-  palette: Palette,
-  now: number,
-  plotRight: number,
-  plotWidth: number
-): void {
-  const bucketCount = Math.ceil(SCOPE_WINDOW_MS / TRACE_BUCKET_MS)
-  const buckets: number[][] = Array.from({ length: bucketCount }, () => [])
-  for (const span of spans) {
-    const age = now - span.timing.start
-    if (age < 0 || age > SCOPE_WINDOW_MS) continue
-    buckets[Math.min(bucketCount - 1, Math.floor(age / TRACE_BUCKET_MS))]?.push(span.timing.duration)
-  }
-  context.save()
-  context.strokeStyle = palette.phosphorSecondary
-  context.lineWidth = 1.25
-  context.lineJoin = 'round'
-  context.globalAlpha = 0.9
-  if (palette.glow > 0) {
-    context.shadowColor = palette.phosphor
-    context.shadowBlur = 6 * palette.glow
-  }
-  context.beginPath()
-  let drawing = false
-  for (let index = 0; index < bucketCount; index += 1) {
-    const samples = buckets[index] ?? []
-    if (samples.length < TRACE_MIN_SAMPLES) {
-      drawing = false
-      continue
-    }
-    samples.sort((first, second) => first - second)
-    const tail = quantile(samples, 0.95)
-    if (tail === null) continue
-    const x = plotRight - (((index + 0.5) * TRACE_BUCKET_MS) / SCOPE_WINDOW_MS) * plotWidth
-    const y = durationToY(tail, geometry)
-    if (drawing) context.lineTo(x, y)
-    else context.moveTo(x, y)
-    drawing = true
-  }
-  context.stroke()
-  context.restore()
 }
 
 function render(
   canvas: HTMLCanvasElement,
-  spans: Span[],
-  geometry: ScopeGeometry,
+  lanes: Lane[],
+  geometry: LaneGeometry,
   palette: Palette,
   now: number,
   animate: boolean,
-  selectedSpanId: string | null
-): { points: PlottedPoint[]; hasFreshPoints: boolean } {
+  selectedSpanId: string | null,
+  slowRequestMs: number
+): { strokes: PlottedStroke[]; hasFreshStrokes: boolean } {
   const ratio = window.devicePixelRatio || 1
   const width = canvas.clientWidth
-  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(geometry.height * ratio)) {
+  const height = lanes.length * geometry.laneHeight
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
     canvas.width = Math.round(width * ratio)
-    canvas.height = Math.round(geometry.height * ratio)
+    canvas.height = Math.round(height * ratio)
   }
   const context = canvas.getContext('2d')
-  if (context === null) return { points: [], hasFreshPoints: false }
+  if (context === null) return { strokes: [], hasFreshStrokes: false }
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
-  context.globalCompositeOperation = 'source-over'
-  context.globalAlpha = 1
-  context.fillStyle = palette.glass
-  context.fillRect(0, 0, width, geometry.height)
+  context.clearRect(0, 0, width, height)
+  context.lineCap = 'butt'
 
-  const plotRight = width - geometry.right
-  const plotWidth = Math.max(plotRight - geometry.left, 1)
-  const plotBottom = geometry.height - geometry.bottom
-
-  context.lineWidth = 1
-  context.strokeStyle = palette.grid
-  context.textBaseline = 'middle'
-  setLabelFont(context, 500, 11)
-  for (const decade of DECADES) {
-    const y = Math.round(durationToY(decade, geometry)) + 0.5
-    context.beginPath()
-    context.moveTo(geometry.left - 6, y)
-    context.lineTo(geometry.left, y)
-    context.stroke()
-    if (geometry.labeledDecades.includes(decade)) {
-      context.fillStyle = palette.phosphorLabel
-      context.textAlign = 'right'
-      context.fillText(decadeLabel(decade), geometry.left - 10, y)
-    }
-  }
-  context.beginPath()
-  context.moveTo(geometry.left + 0.5, geometry.top)
-  context.lineTo(geometry.left + 0.5, plotBottom)
-  context.stroke()
-
-  const pixelsPerTenSeconds = plotWidth / (SCOPE_WINDOW_MS / 10000)
-  const labelStepSeconds = pixelsPerTenSeconds >= MIN_TIME_LABEL_SPACING_PX ? 10 : pixelsPerTenSeconds * 2 >= MIN_TIME_LABEL_SPACING_PX ? 20 : 30
-  for (let secondsAgo = 0; secondsAgo <= SCOPE_WINDOW_MS / 1000; secondsAgo += 10) {
-    const x = Math.round(plotRight - (secondsAgo / (SCOPE_WINDOW_MS / 1000)) * plotWidth) + 0.5
-    context.beginPath()
-    context.moveTo(x, plotBottom + 2)
-    context.lineTo(x, plotBottom + 6)
-    context.stroke()
-    if (geometry.showTimeLabels && secondsAgo % labelStepSeconds === 0) {
-      context.fillStyle = palette.phosphorLabel
-      context.textAlign = 'center'
-      context.fillText(secondsAgo === 0 ? 'now' : `${secondsAgo} s ago`, x, plotBottom + 17)
-    }
-  }
-
-  const points: PlottedPoint[] = []
-  const durations: number[] = []
-  let hasFreshPoints = false
-  const fresh: Array<{ point: PlottedPoint; freshness: number; kind: StatusClass }> = []
-
-  for (let index = spans.length - 1; index >= 0; index -= 1) {
-    const span = spans[index]
-    if (span === undefined) continue
-    const age = now - span.timing.start
-    if (age < 0 || age > SCOPE_WINDOW_MS) continue
-    const x = plotRight - (age / SCOPE_WINDOW_MS) * plotWidth
-    const y = durationToY(span.timing.duration, geometry)
-    const point = { x, y, span }
-    points.push(point)
-    durations.push(span.timing.duration)
-    const kind = statusClass(span.statusCode)
-    const freshness = animate ? 1 - age / PERSISTENCE_MS : 0
-    if (freshness > 0) {
-      hasFreshPoints = true
-      fresh.push({ point, freshness, kind })
-    }
-    const recency = 1 - age / SCOPE_WINDOW_MS
-    context.globalAlpha = kind === '5xx' || kind === '4xx' ? 0.7 + 0.3 * recency : 0.28 + 0.42 * recency
-    drawMark(context, x, y, kind, palette.phosphor)
-  }
-  context.globalAlpha = 1
-
-  drawTailTrace(context, spans, geometry, palette, now, plotRight, plotWidth)
-
-  if (fresh.length > 0) {
-    context.globalCompositeOperation = palette.glow > 0 ? 'lighter' : 'source-over'
-    for (const { point, freshness, kind } of fresh) {
-      const color = palette.phosphor
-      if (palette.glow > 0) {
-        const radius = 4 + 10 * freshness
-        const halo = context.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius)
-        halo.addColorStop(0, color)
-        halo.addColorStop(1, 'transparent')
-        context.globalAlpha = 0.45 * freshness * palette.glow
-        context.fillStyle = halo
-        context.beginPath()
-        context.arc(point.x, point.y, radius, 0, Math.PI * 2)
-        context.fill()
-      }
-      context.globalAlpha = 1
-      drawMark(context, point.x, point.y, kind, color)
-    }
-    context.globalCompositeOperation = 'source-over'
-  }
-  context.globalAlpha = 1
-
-  const selected = selectedSpanId === null ? undefined : points.find((point) => point.span.id === selectedSpanId)
-  if (selected !== undefined) {
-    context.strokeStyle = palette.phosphor
-    context.lineWidth = 1.5
-    context.beginPath()
-    context.arc(selected.x, selected.y, 7.5, 0, Math.PI * 2)
-    context.stroke()
-    context.globalAlpha = 0.4
-    context.beginPath()
-    context.moveTo(selected.x, geometry.top)
-    context.lineTo(selected.x, selected.y - 10)
-    context.moveTo(selected.x, selected.y + 10)
-    context.lineTo(selected.x, plotBottom)
-    context.stroke()
+  const strokes: PlottedStroke[] = []
+  let hasFreshStrokes = false
+  const plotWidth = Math.max(width - 12, 1)
+  lanes.forEach((lane, laneIndex) => {
+    const baseline = laneIndex * geometry.laneHeight + geometry.baseline
     context.globalAlpha = 1
-  }
+    context.strokeStyle = palette.line
+    context.lineWidth = 1
+    context.beginPath()
+    context.moveTo(0, baseline + 0.5)
+    context.lineTo(width, baseline + 0.5)
+    context.stroke()
+    for (let index = lane.spans.length - 1; index >= 0; index -= 1) {
+      const span = lane.spans[index]
+      if (span === undefined) continue
+      const age = now - span.timing.start
+      if (age < 0 || age > SCOPE_WINDOW_MS) continue
+      const signal = requestSignal(span.statusCode, span.timing.duration, slowRequestMs)
+      const freshness = animate ? Math.max(0, 1 - age / FRESH_MS) : 0
+      if (freshness > 0) hasFreshStrokes = true
+      const x = 6 + (1 - age / SCOPE_WINDOW_MS) * plotWidth
+      const tip = signal === 'server' ? baseline + geometry.fall : baseline - Math.max(3, durationShare(span.timing.duration) * geometry.rise)
+      const isSelected = span.id === selectedSpanId
+      context.globalAlpha = signal === 'ok' ? 0.75 + 0.25 * freshness : 1
+      context.strokeStyle = palette.signals[signal]
+      context.fillStyle = palette.signals[signal]
+      context.lineWidth = (isSelected ? 4 : 2) + 3 * freshness
+      context.beginPath()
+      context.moveTo(x, baseline)
+      context.lineTo(x, signal === 'client' ? tip + 3 : tip)
+      context.stroke()
+      drawHead(context, x, tip, signal)
+      if (isSelected) {
+        context.globalAlpha = 1
+        context.strokeStyle = palette.strong
+        context.lineWidth = 1.5
+        const top = Math.min(tip, baseline) - 6
+        const bottom = Math.max(tip, baseline) + 6
+        context.strokeRect(x - 8, top, 16, bottom - top)
+      }
+      strokes.push({ x, tip, laneIndex, span })
+    }
+  })
+  context.globalAlpha = 1
+  return { strokes, hasFreshStrokes }
+}
 
-  durations.sort((first, second) => first - second)
-  const p50 = quantile(durations, 0.5)
-  const p95 = quantile(durations, 0.95)
-  const cursorsCollide = p50 !== null && p95 !== null && Math.abs(durationToY(p95, geometry) - durationToY(p50, geometry)) < 15
-  drawCursor(context, 'p50', p50, geometry, width, palette.phosphorLabel, cursorsCollide ? 8 : 0)
-  drawCursor(context, 'p95', p95, geometry, width, palette.phosphorSecondary, cursorsCollide ? -8 : 0)
+function recentSpans(spans: Span[], now: number): Span[] {
+  return spans.filter((span) => now - span.timing.start >= 0 && now - span.timing.start <= SCOPE_WINDOW_MS)
+}
 
-  return { points, hasFreshPoints }
+function useTick(): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const interval = setInterval(() => setTick((value) => value + 1), REFRESH_READOUTS_MS)
+    return () => clearInterval(interval)
+  }, [])
+  return tick
 }
 
 export interface TrafficReadouts {
@@ -324,125 +160,200 @@ export interface TrafficReadouts {
   errorShare: number | null
   p50: number | null
   p95: number | null
-  counts: Record<StatusClass, number>
+  counts: Record<Signal, number>
+}
+
+function readoutsOf(spans: Span[], slowRequestMs: number): TrafficReadouts {
+  const durations = spans.map((span) => span.timing.duration).sort((first, second) => first - second)
+  const counts: Record<Signal, number> = { ok: 0, slow: 0, client: 0, server: 0 }
+  for (const span of spans) counts[requestSignal(span.statusCode, span.timing.duration, slowRequestMs)] += 1
+  return {
+    requestsPerMinute: spans.length,
+    serverErrors: counts.server,
+    errorShare: spans.length === 0 ? null : counts.server / spans.length,
+    p50: quantile(durations, 0.5),
+    p95: quantile(durations, 0.95),
+    counts
+  }
 }
 
 export function useTrafficReadouts(): TrafficReadouts {
   const spans = useDashboardStore((state) => state.spans)
-  const [tick, setTick] = useState(0)
-  useEffect(() => {
-    const interval = setInterval(() => setTick((value) => value + 1), 5000)
-    return () => clearInterval(interval)
-  }, [])
-  return useMemo(() => {
-    const now = Date.now()
-    const recent = spans.filter((span) => now - span.timing.start >= 0 && now - span.timing.start <= SCOPE_WINDOW_MS)
-    const durations = recent.map((span) => span.timing.duration).sort((first, second) => first - second)
-    const counts: Record<StatusClass, number> = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0 }
-    for (const span of recent) counts[statusClass(span.statusCode)] += 1
-    return {
-      requestsPerMinute: recent.length,
-      serverErrors: counts['5xx'],
-      errorShare: recent.length === 0 ? null : counts['5xx'] / recent.length,
-      p50: quantile(durations, 0.5),
-      p95: quantile(durations, 0.95),
-      counts
-    }
-  }, [spans, tick])
+  const slowRequestMs = useSlowRequestMs()
+  const tick = useTick()
+  return useMemo(() => readoutsOf(recentSpans(spans, Date.now()), slowRequestMs), [spans, tick, slowRequestMs])
 }
 
-export function Scope({ size }: { size: ScopeSize }): ReactNode {
+function useIsNarrow(): boolean {
+  const query = `(max-width: ${NARROW_WIDTH_PX}px)`
+  const [isNarrow, setIsNarrow] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setIsNarrow(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+  return isNarrow
+}
+
+function useSelection(): { spanId: string | null; method: string | null; pattern: string | null } {
+  const { segments } = useHashRoute()
+  const [area, second, third, fourth] = segments
+  if (area === 'requests') return { spanId: (second === 'run' ? fourth : second) ?? null, method: null, pattern: null }
+  if (area === 'routes' && second !== undefined && third !== undefined) {
+    return { spanId: null, method: decodeURIComponent(second), pattern: decodeURIComponent(third) }
+  }
+  return { spanId: null, method: null, pattern: null }
+}
+
+function LaneLabel({ lane, row }: { lane: Lane; row: number }): ReactNode {
+  if (lane.method === null || lane.pattern === null) {
+    return (
+      <span className="lane-label" style={{ gridRow: row }}>
+        {lane.method !== null && <span className="method">{lane.method}</span>} {lane.label}
+      </span>
+    )
+  }
+  return (
+    <a className="lane-label" style={{ gridRow: row }} href={`#${routeDetailPath(lane.method, lane.pattern)}`} title={`${lane.method} ${lane.pattern}`}>
+      <span className="method">{lane.method}</span> <span className="path">{lane.pattern}</span>
+    </a>
+  )
+}
+
+function LaneReadout({ lane, row, slowRequestMs }: { lane: Lane; row: number; slowRequestMs: number }): ReactNode {
+  const readouts = readoutsOf(lane.spans, slowRequestMs)
+  if (readouts.requestsPerMinute === 0) return <span className="lane-readout" style={{ gridRow: row }}>no requests</span>
+  return (
+    <span className="lane-readout" style={{ gridRow: row }}>
+      {readouts.counts.server > 0 && <SignalText signal="server">{readouts.counts.server} failed</SignalText>}
+      {readouts.p95 !== null && <Duration milliseconds={readouts.p95} />}
+    </span>
+  )
+}
+
+export function Scope({ size }: { size: 'hero' | 'compact' }): ReactNode {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const pointsRef = useRef<PlottedPoint[]>([])
+  const strokesRef = useRef<PlottedStroke[]>([])
   const spans = useDashboardStore((state) => state.spans)
   const theme = usePreferences((state) => state.theme)
   const glow = usePreferences((state) => state.glow)
-  const { navigate, segments } = useHashRoute()
-  const selectedSpanId = segments[0] === 'requests' ? ((segments[1] === 'run' ? segments[3] : segments[1]) ?? null) : null
-  const [hover, setHover] = useState<PlottedPoint | null>(null)
-  const geometry = GEOMETRY[size]
+  const slowRequestMs = useSlowRequestMs()
+  const selection = useSelection()
+  const { navigate } = useHashRoute()
+  const tick = useTick()
+  const [hover, setHover] = useState<PlottedStroke | null>(null)
+  const geometry = useIsNarrow() ? NARROW_LANE : WIDE_LANE
+
+  const lanes = useMemo((): Lane[] => {
+    const recent = recentSpans(spans, Date.now())
+    if (selection.method !== null && selection.pattern !== null) {
+      const laneSpans = recent.filter((span) => span.method === selection.method && span.routePattern === selection.pattern)
+      return [{ key: 'route', method: selection.method, pattern: selection.pattern, label: selection.pattern, spans: laneSpans }]
+    }
+    const everyRoute: Lane = { key: 'all', method: null, pattern: null, label: 'All routes', spans: recent }
+    if (size === 'compact') return [everyRoute]
+    const routeLanes = lanesOf(recent, MAX_LANES, slowRequestMs)
+    return routeLanes.length === 0 ? [everyRoute] : routeLanes
+  }, [spans, tick, size, slowRequestMs, selection.method, selection.pattern])
 
   useEffect(() => {
     const canvas = canvasRef.current
     if (canvas === null) return
-    const palette = readPalette()
+    const palette = readPalette(canvas)
     const animate = glow === 'on' && !prefersReducedMotion()
     let timer: ReturnType<typeof setTimeout> | null = null
     let stopped = false
+    const draw = (isAnimated: boolean) => {
+      const result = render(canvas, lanes, geometry, palette, Date.now(), isAnimated, selection.spanId, slowRequestMs)
+      strokesRef.current = result.strokes
+      return result.hasFreshStrokes
+    }
     const frame = () => {
       if (stopped) return
-      if (!document.hidden) {
-        const result = render(canvas, spans, geometry, palette, Date.now(), animate, selectedSpanId)
-        pointsRef.current = result.points
-        timer = setTimeout(frame, result.hasFreshPoints ? FAST_FRAME_MS : IDLE_FRAME_MS)
-      } else {
-        timer = setTimeout(frame, IDLE_FRAME_MS)
-      }
+      const hasFreshStrokes = document.hidden ? false : draw(animate)
+      timer = setTimeout(frame, hasFreshStrokes ? FAST_FRAME_MS : IDLE_FRAME_MS)
     }
     frame()
-    const resizeObserver = new ResizeObserver(() => {
-      pointsRef.current = render(canvas, spans, geometry, palette, Date.now(), false, selectedSpanId).points
-    })
+    const resizeObserver = new ResizeObserver(() => draw(false))
     resizeObserver.observe(canvas)
     return () => {
       stopped = true
       if (timer !== null) clearTimeout(timer)
       resizeObserver.disconnect()
     }
-  }, [spans, geometry, theme, glow, selectedSpanId])
+  }, [lanes, geometry, theme, glow, selection.spanId, slowRequestMs])
 
-  const pointAt = (event: MouseEvent<HTMLCanvasElement>): PlottedPoint | null => {
+  const strokeAt = (event: MouseEvent<HTMLCanvasElement>): PlottedStroke | null => {
     const bounds = event.currentTarget.getBoundingClientRect()
     const pointerX = event.clientX - bounds.left
     const pointerY = event.clientY - bounds.top
-    let nearest: PlottedPoint | null = null
-    let nearestDistance = 10
-    for (const point of pointsRef.current) {
-      const distance = Math.hypot(point.x - pointerX, point.y - pointerY)
+    const laneIndex = Math.floor(pointerY / geometry.laneHeight)
+    let nearest: PlottedStroke | null = null
+    let nearestDistance = Number.POSITIVE_INFINITY
+    for (const stroke of strokesRef.current) {
+      if (stroke.laneIndex !== laneIndex || Math.abs(stroke.x - pointerX) > HIT_DISTANCE_PX) continue
+      const distance = Math.abs(stroke.x - pointerX) + Math.abs(stroke.tip - pointerY) * 0.2
       if (distance < nearestDistance) {
-        nearest = point
+        nearest = stroke
         nearestDistance = distance
       }
     }
     return nearest
   }
 
-  const hoverWidth = canvasRef.current?.clientWidth ?? 0
+  const canvasWidth = canvasRef.current?.clientWidth ?? 0
 
   return (
-    <div className="glass scope" data-size={size}>
-      <canvas
-        ref={canvasRef}
-        className="scope-canvas"
-        style={{ height: geometry.height }}
-        onClick={(event) => {
-          const point = pointAt(event)
-          if (point !== null) navigate(`/requests/${point.span.id}`)
-        }}
-        onMouseMove={(event) => setHover(pointAt(event))}
-        onMouseLeave={() => setHover(null)}
-        data-hovering={hover !== null}
-        role="img"
-        aria-label="request latency over the last minute"
-        data-testid="latency-strip"
-      />
-      {hover !== null && (
-        <div
-          className="scope-readout"
-          data-testid="latency-strip-tooltip"
-          style={{
-            left: Math.min(Math.max(hover.x + 14, 4), Math.max(hoverWidth - 300, 4)),
-            top: Math.min(Math.max(hover.y - 16, 4), geometry.height - 40)
-          }}
-        >
-          <span className="method">{hover.span.method}</span>
-          <span className="path">{hover.span.actualPath}</span>
-          <span className="figure" data-status={statusClass(hover.span.statusCode)}>
-            {hover.span.statusCode}
-          </span>
-          <span className="figure">{formatMilliseconds(hover.span.timing.duration)}</span>
+    <div className="scope" data-size={size}>
+      <div className="lanes" style={{ gridTemplateRows: `repeat(${lanes.length}, ${geometry.laneHeight}px)` }}>
+        {lanes.map((lane, index) => (
+          <div key={lane.key} className="lane" data-testid="scope-lane">
+            <LaneLabel lane={lane} row={index + 1} />
+            <LaneReadout lane={lane} row={index + 1} slowRequestMs={slowRequestMs} />
+          </div>
+        ))}
+        <div className="lanes-plot" style={{ gridRow: `1 / span ${lanes.length}` }}>
+          <canvas
+            ref={canvasRef}
+            className="scope-canvas"
+            style={{ height: lanes.length * geometry.laneHeight }}
+            onClick={(event) => {
+              const stroke = strokeAt(event)
+              if (stroke !== null) navigate(`/requests/${stroke.span.id}`)
+            }}
+            onMouseMove={(event) => setHover(strokeAt(event))}
+            onMouseLeave={() => setHover(null)}
+            data-hovering={hover !== null}
+            role="img"
+            aria-label="requests of the last minute, one line per route. Strokes up were answered, taller means slower. Strokes down failed."
+            data-testid="latency-strip"
+          />
+          {hover !== null && (
+            <div
+              className="scope-readout"
+              data-testid="latency-strip-tooltip"
+              style={{
+                left: Math.min(Math.max(hover.x + 14, 4), Math.max(canvasWidth - 320, 4)),
+                top: hover.laneIndex * geometry.laneHeight + 4
+              }}
+            >
+              <span className="method">{hover.span.method}</span>
+              <span className="path">{hover.span.actualPath}</span>
+              <StatusCode code={hover.span.statusCode} />
+              <span className="figure">{formatMilliseconds(hover.span.timing.duration)}</span>
+            </div>
+          )}
         </div>
-      )}
+        <div className="lane-times" aria-hidden="true">
+          <span>1 min ago</span>
+          <span>30 s ago</span>
+          <span>now</span>
+        </div>
+        <span className="lane-readout-caption" aria-hidden="true">
+          slowest 5%
+        </span>
+      </div>
     </div>
   )
 }

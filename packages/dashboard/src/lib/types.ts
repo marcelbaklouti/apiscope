@@ -138,6 +138,7 @@ export interface InsightsResponse {
   rulesRun: string[]
   insufficientData: boolean
   advisorEnabled: boolean
+  slowRequestMs: number
   windowSampleSize: number
   error?: string
 }

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import type { Finding } from '../lib/types'
 import { formatMilliseconds } from '../lib/format'
 import type { TrafficReadouts } from './Scope'
+import { SignalText } from './Signal'
 
 export interface HealthVerdictProps {
   findings: Finding[]
@@ -26,7 +27,7 @@ function trafficSentence(readouts: TrafficReadouts, appLabel: string): ReactNode
       {readouts.requestsPerMinute === 1 ? 'request' : 'requests'}
       {readouts.serverErrors > 0 ? (
         <>
-          , and <strong className="figure" data-status="5xx">{readouts.serverErrors}</strong> failed with a server error (
+          , and <SignalText signal="server">{readouts.serverErrors}</SignalText> failed with a server error (
           {((readouts.errorShare ?? 0) * 100).toFixed(1)}%)
         </>
       ) : (

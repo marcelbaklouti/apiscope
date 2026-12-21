@@ -31,7 +31,7 @@ const spans = Array.from({ length: 40 }, (unused, index) => ({
   method: index % 4 === 3 ? 'POST' : 'GET',
   routePattern: index % 4 === 3 ? '/api/orders' : '/api/users/:id',
   actualPath: index % 4 === 3 ? '/api/orders' : `/api/users/${index}`,
-  statusCode: index === 5 ? 500 : 200,
+  statusCode: index === 5 ? 500 : index === 9 ? 404 : 200,
   timing: { start: now - index * 800, ttfb: 4, duration: 8 + (index % 10) * 6 },
   framework: 'express',
   runtime: 'node',

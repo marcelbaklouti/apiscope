@@ -30,6 +30,20 @@ describe('n-plus-one rule', () => {
     expect(findings[0]!.fix.explanation.toLowerCase()).toContain('n+1')
   })
 
+  it('reports the worst request as such and links it first', () => {
+    const parents = Array.from({ length: 4 }, () => span({ routePattern: '/api/posts', framework: 'express' }))
+    const queriesPerRequest = [3, 3, 40, 3]
+    const childSpans = parents.flatMap((parent, parentIndex) =>
+      Array.from({ length: queriesPerRequest[parentIndex] ?? 0 }, (_unused, index) =>
+        dbChild(parent.id, { statement: `SELECT * FROM comments WHERE post_id = ${index}` })
+      )
+    )
+    const finding = nPlusOneRule.detect(context({ spans: parents, childSpans }))[0]
+    expect(finding?.impact.humanized).toContain('Up to 40 repeated queries in one request')
+    expect(finding?.evidence.spanIds[0]).toBe(parents[2]?.id)
+    expect(finding?.evidence.spanIds).toHaveLength(4)
+  })
+
   it('stays silent when a request runs only distinct queries', () => {
     const parent = span({ routePattern: '/api/posts' })
     const childSpans = [

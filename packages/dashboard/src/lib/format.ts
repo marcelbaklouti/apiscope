@@ -7,13 +7,27 @@ export function statusClass(statusCode: number): StatusClass {
   return '2xx'
 }
 
+export type Signal = 'ok' | 'slow' | 'client' | 'server'
+
+export const DEFAULT_SLOW_REQUEST_MS = 500
+
+export function statusSignal(statusCode: number): Exclude<Signal, 'slow'> {
+  const kind = statusClass(statusCode)
+  if (kind === '5xx') return 'server'
+  return kind === '4xx' ? 'client' : 'ok'
+}
+
+export function requestSignal(statusCode: number, durationMs: number, slowRequestMs: number): Signal {
+  const signal = statusSignal(statusCode)
+  return signal === 'ok' && durationMs >= slowRequestMs ? 'slow' : signal
+}
+
 export function formatMilliseconds(milliseconds: number): string {
   if (milliseconds < 1) return `${Math.round(milliseconds * 1000)} µs`
   if (milliseconds < 10) return `${milliseconds.toFixed(1)} ms`
   if (milliseconds < 1000) return `${Math.round(milliseconds)} ms`
   return `${(milliseconds / 1000).toFixed(2)} s`
 }
-
 
 export function quantile(sorted: number[], fraction: number): number | null {
   if (sorted.length === 0) return null

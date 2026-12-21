@@ -5,31 +5,42 @@
   --key: #24272e;
   --key-hover: #2c3038;
   --key-edge: #0c0d10;
-  --glass: #0d0c0a;
+  --glass: #0e1013;
   --rule: #2a2e36;
 
   --text: #f2f3f5;
   --text-2: #b9bec9;
-  --text-3: #8a90a0;
+  --text-3: #9aa1b0;
   --inverse-bg: #f2f3f5;
   --inverse-text: #0c0d10;
 
-  --phosphor: #ffb547;
-  --phosphor-2: rgba(255, 181, 71, 0.74);
-  --phosphor-3: rgba(255, 181, 71, 0.5);
-  --phosphor-wash: rgba(255, 181, 71, 0.16);
-  --phosphor-grid: rgba(255, 181, 71, 0.13);
-  --glass-edge: #050504;
+  --glass-edge: #060709;
+  --selected: #323845;
+
+  --ok: #3fcf8e;
+  --ok-text: #3fcf8e;
+  --ok-wash: rgba(63, 207, 142, 0.14);
+  --warn: #ffc233;
+  --warn-text: #ffc94d;
+  --warn-wash: rgba(255, 194, 51, 0.14);
+  --fail: #ff6a5f;
+  --fail-text: #ffa79f;
+  --fail-wash: rgba(255, 106, 95, 0.17);
+  --database: #4b8dff;
+  --http: #e3b3ff;
+  --trace: #aeb6c6;
+  --grid: #3a404c;
+  --flame-cool: #20242d;
+  --flame-hot: #5d6a86;
   --field: #101115;
 
-  --glow-strength: 1;
   --shadow-drawer: -24px 0 64px rgba(0, 0, 0, 0.5);
 
   --font-sans: 'Archivo Variable', 'Archivo', system-ui, sans-serif;
   --font-code: 'Martian Mono Variable', ui-monospace, monospace;
 
-  --text-xs: 12px;
-  --text-sm: 13px;
+  --text-xs: 13px;
+  --text-sm: 14px;
   --text-md: 15px;
   --text-lg: 18px;
   --text-xl: 26px;
@@ -62,16 +73,33 @@
 
   --text: #111318;
   --text-2: #2e3340;
-  --text-3: #5a6070;
+  --text-3: #50566a;
+  --selected: #dbe1ec;
+
+  --ok: #0b7a4b;
+  --ok-text: #0a6b42;
+  --ok-wash: #d3efe1;
+  --warn: #b07000;
+  --warn-text: #664400;
+  --warn-wash: #ffe5a3;
+  --fail: #c4231b;
+  --fail-text: #9c1a13;
+  --fail-wash: #ffd9d4;
+  --database: #1d4fb8;
+  --http: #b858c8;
+  --trace: #5a6374;
+  --grid: #b4bac6;
+  --flame-cool: #eef1f6;
+  --flame-hot: #a9bbdf;
+
+  --glass: #ffffff;
+  --glass-edge: #d5d9e0;
+
   --inverse-bg: #111318;
   --inverse-text: #ffffff;
   --field: #ffffff;
 
   --shadow-drawer: -24px 0 64px rgba(17, 19, 24, 0.16);
-}
-
-[data-glow='off'] {
-  --glow-strength: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

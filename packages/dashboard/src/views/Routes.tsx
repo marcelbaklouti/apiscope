@@ -3,15 +3,16 @@ import { api } from '../lib/api'
 import { routeDetailPath, useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
 import { formatMilliseconds, statusClass } from '../lib/format'
-import { Sparkline } from '../components/Sparkline'
+import { Duration, SignalText, StatusCode, useSlowRequestMs } from '../components/Signal'
+import { LaneSample } from '../components/LaneSample'
 import { MetricExplainer } from '../components/MetricExplainer'
 import type { RouteEntry, RouteStatsEntry, Span } from '../lib/types'
 
 const EXPLAIN = {
   errors: 'Requests that returned a 5xx status. These are server-side failures, not client mistakes.',
-  p50: 'The typical request. Half are faster than this, half slower.',
-  p95: '1 in 20 requests is slower than this. Closer to what your worst-served users feel.',
-  p99: '1 in 100 requests is slower than this. The rare tail, often a cold cache or a missing index.',
+  p50: 'Also called p50. The typical request. Half are faster than this, half slower.',
+  p95: 'Also called p95. 1 in 20 requests is slower than this. Closer to what your worst-served users feel.',
+  p99: 'Also called p99. 1 in 100 requests is slower than this. The rare tail, often a cold cache or a missing index.',
   nPlusOne: 'Requests on this route that ran the same database query many times in a loop.'
 }
 
@@ -30,17 +31,57 @@ function statsFor(stats: RouteStatsEntry[], appName: string | null, method: stri
   return stats.find((entry) => entry.appName === appName && entry.method === method && entry.routePattern === pattern)
 }
 
+function sortByAttention(routes: RouteEntry[], stats: RouteStatsEntry[]): RouteEntry[] {
+  const attention = (route: RouteEntry): [number, number] => {
+    const routeStats = statsFor(stats, route.appName, route.method, route.pattern)
+    return routeStats === undefined ? [0, -1] : [routeStats.errorCount / Math.max(routeStats.count, 1), routeStats.p95]
+  }
+  return routes
+    .map((route) => ({ route, attention: attention(route) }))
+    .sort((first, second) => second.attention[0] - first.attention[0] || second.attention[1] - first.attention[1])
+    .map((entry) => entry.route)
+}
+
+function RoutesHeadline({ routes, stats }: { routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
+  const slowRequestMs = useSlowRequestMs()
+  const failing = stats.filter((entry) => entry.errorCount > 0).length
+  const slow = stats.filter((entry) => entry.p95 >= slowRequestMs).length
+  return (
+    <header>
+      <h1 className="area-title">
+        {routes.length} {routes.length === 1 ? 'route' : 'routes'}
+      </h1>
+      <p className="area-lede">
+        {failing === 0 && slow === 0 ? (
+          'None of them returns server errors or takes long.'
+        ) : (
+          <>
+            {failing > 0 && (
+              <>
+                <SignalText signal="server">{failing}</SignalText> with server errors
+              </>
+            )}
+            {failing > 0 && slow > 0 && ', '}
+            {slow > 0 && (
+              <>
+                <SignalText signal="slow">{slow}</SignalText> slow
+              </>
+            )}
+            . They are listed first.
+          </>
+        )}
+      </p>
+    </header>
+  )
+}
+
 function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStatsEntry[] }): ReactNode {
   const spans = useDashboardStore((state) => state.spans)
   const { navigate } = useHashRoute()
   const showApp = new Set(routes.map((route) => route.appName)).size > 1
   const isSharedByApps = (method: string, pattern: string) => routes.filter((route) => route.method === method && route.pattern === pattern).length > 1
-  const durationsFor = (method: string, pattern: string) =>
-    (isSharedByApps(method, pattern) ? [] : spans)
-      .filter((span) => span.method === method && span.routePattern === pattern)
-      .slice(0, 40)
-      .map((span) => span.timing.duration)
-      .reverse()
+  const samplesFor = (method: string, pattern: string) =>
+    spans.filter((span) => span.method === method && span.routePattern === pattern)
   return (
     <div className="table-scroll" data-testid="table-scroll">
       <table className="ledger-table">
@@ -48,7 +89,7 @@ function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStats
           <tr>
             <th>Route</th>
             {showApp && <th>App</th>}
-            <th className="num">Requests</th>
+            <th className="num request-count">Requests</th>
             <th className="num">
               <MetricExplainer label="server errors" explanation={EXPLAIN.errors}>
                 Failed
@@ -56,23 +97,23 @@ function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStats
             </th>
             <th className="num">
               <MetricExplainer label="p50" explanation={EXPLAIN.p50}>
-                p50
+                Typical
               </MetricExplainer>
             </th>
             <th className="num">
               <MetricExplainer label="p95" explanation={EXPLAIN.p95}>
-                p95
+                Slowest 5%
               </MetricExplainer>
             </th>
             <th className="num">
               <MetricExplainer label="p99" explanation={EXPLAIN.p99}>
-                p99
+                Slowest 1%
               </MetricExplainer>
             </th>
-            <th>Last 40</th>
+            <th>Last 40 requests</th>
             <th className="num">
               <MetricExplainer label="n+1" explanation={EXPLAIN.nPlusOne}>
-                n+1
+                Repeated queries
               </MetricExplainer>
             </th>
           </tr>
@@ -92,18 +133,20 @@ function RouteTable({ routes, stats }: { routes: RouteEntry[]; stats: RouteStats
                   {route.sourceFile !== undefined && <span className="route-source">{route.sourceFile}</span>}
                 </td>
                 {showApp && <td>{route.appName}</td>}
-                <td className="num">{routeStats?.count ?? 0}</td>
-                <td className="num" data-status={errorCount > 0 ? '5xx' : undefined}>
-                  {errorCount === 0 ? '' : errorCount}
-                </td>
-                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p50)}</td>
-                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p95)}</td>
-                <td className="num">{routeStats === undefined ? '' : formatMilliseconds(routeStats.p99)}</td>
+                <td className="num request-count">{routeStats?.count ?? 0}</td>
+                <td className="num">{errorCount > 0 && <SignalText signal="server">{errorCount}</SignalText>}</td>
+                <td className="num">{routeStats !== undefined && <Duration milliseconds={routeStats.p50} />}</td>
+                <td className="num">{routeStats !== undefined && <Duration milliseconds={routeStats.p95} />}</td>
+                <td className="num">{routeStats !== undefined && <Duration milliseconds={routeStats.p99} />}</td>
                 <td>
-                  <Sparkline values={durationsFor(route.method, route.pattern)} />
+                  {isSharedByApps(route.method, route.pattern) ? (
+                    <span className="lane-sample-note">shared by several apps</span>
+                  ) : (
+                    <LaneSample spans={samplesFor(route.method, route.pattern)} />
+                  )}
                 </td>
-                <td className="num" data-testid="n-plus-one-indicator" data-warn={route.nPlusOneRequests > 0}>
-                  {route.nPlusOneRequests > 0 ? route.nPlusOneRequests : ''}
+                <td className="num" data-testid="n-plus-one-indicator">
+                  {route.nPlusOneRequests > 0 && <SignalText signal="slow">{route.nPlusOneRequests}</SignalText>}
                 </td>
               </tr>
             )
@@ -145,6 +188,10 @@ function decadeTicks(scale: HistogramScale): number[] {
   return ticks
 }
 
+function bucketStart(index: number, scale: HistogramScale): number {
+  return 10 ** (scale.minLog + (index / HISTOGRAM_BUCKETS) * (scale.maxLog - scale.minLog))
+}
+
 function LatencyHistogram({ spans, p95 }: { spans: Span[]; p95: number | null }): ReactNode {
   const histogram = useMemo(() => {
     if (spans.length === 0) return null
@@ -158,6 +205,7 @@ function LatencyHistogram({ spans, p95 }: { spans: Span[]; p95: number | null })
     }
     return { scale, counts, errors }
   }, [spans])
+  const slowRequestMs = useSlowRequestMs()
   if (histogram === null) return <p className="ledger-note">No requests for this route are stored yet.</p>
   const tallest = Math.max(1, ...histogram.counts)
   const p95Share = p95 === null ? null : logShare(p95, histogram.scale)
@@ -168,15 +216,15 @@ function LatencyHistogram({ spans, p95 }: { spans: Span[]; p95: number | null })
           {histogram.counts.map((count, index) => {
             const errorCount = histogram.errors[index] ?? 0
             return (
-              <span key={index} className="histogram-bar" style={{ height: count === 0 ? 0 : `${Math.max((count / tallest) * 100, 2)}%` }}>
+              <span key={index} className="histogram-bar" data-slow={bucketStart(index, histogram.scale) >= slowRequestMs} style={{ height: count === 0 ? 0 : `${Math.max((count / tallest) * 100, 2)}%` }}>
                 {errorCount > 0 && <span className="histogram-errors" style={{ height: `${(errorCount / count) * 100}%` }} />}
               </span>
             )
           })}
         </div>
         {p95Share !== null && p95Share >= 0 && p95Share <= 1 && p95 !== null && (
-          <span className="histogram-marker" style={{ left: `${p95Share * 100}%` }}>
-            <span className="histogram-marker-label">p95 {formatMilliseconds(p95)}</span>
+          <span className="histogram-marker" data-side={p95Share > 0.55 ? 'left' : 'right'} style={{ left: `${p95Share * 100}%` }}>
+            <span className="histogram-marker-label">slowest 5% from {formatMilliseconds(p95)}</span>
           </span>
         )}
       </div>
@@ -260,12 +308,11 @@ function RouteDetail({ method, pattern, selectedApp, routes, stats }: { method: 
               <span className="figure">{total}</span> {total === 1 ? 'request' : 'requests'} stored
               {failed > 0 ? (
                 <>
-                  , <span className="figure" data-status="5xx">{failed}</span> of them failed with a server error
+                  , <SignalText signal="server">{failed}</SignalText> of them failed with a server error
                 </>
               ) : null}
               . Half finished under <span className="figure">{formatMilliseconds(routeStats.p50)}</span>, one in twenty took longer than{' '}
-              <span className="figure">{formatMilliseconds(routeStats.p95)}</span>, one in a hundred longer than{' '}
-              <span className="figure">{formatMilliseconds(routeStats.p99)}</span>.
+              <Duration milliseconds={routeStats.p95} />, one in a hundred longer than <Duration milliseconds={routeStats.p99} />.
             </>
           )}
         </p>
@@ -302,10 +349,8 @@ function RouteDetail({ method, pattern, selectedApp, routes, stats }: { method: 
                 <li key={span.id}>
                   <a className="ledger-link ledger-row" href={`#/requests/${span.id}`}>
                     <span className="path">{span.actualPath}</span>
-                    <span className="figure" data-status={statusClass(span.statusCode)}>
-                      {span.statusCode}
-                    </span>
-                    <span className="figure">{formatMilliseconds(span.timing.duration)}</span>
+                    <StatusCode code={span.statusCode} />
+                    <Duration milliseconds={span.timing.duration} />
                   </a>
                 </li>
               ))}
@@ -333,10 +378,8 @@ export function Routes({ selectedMethod, selectedPattern, selectedApp }: { selec
   }
   return (
     <div className="area-stack">
-      <h1 className="area-title">
-        {routes.length} {routes.length === 1 ? 'route' : 'routes'}
-      </h1>
-      <RouteTable routes={routes} stats={stats} />
+      <RoutesHeadline routes={routes} stats={stats} />
+      <RouteTable routes={sortByAttention(routes, stats)} stats={stats} />
     </div>
   )
 }

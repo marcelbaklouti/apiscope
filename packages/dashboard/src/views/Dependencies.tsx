@@ -65,7 +65,7 @@ export function Dependencies() {
       )}
       <div className="glass dependency-glass">
         <div className="dependency-columns">
-          <div>
+          <div style={{ paddingTop: COLUMN_PADDING_TOP }}>
             {routeNodes.map((node) => (
               <div
                 key={node.id}
@@ -94,7 +94,8 @@ export function Dependencies() {
                   data-testid="dependency-edge"
                   d={`M 0 ${y1} C 100 ${y1}, 140 ${y2}, 240 ${y2}`}
                   fill="none"
-                  stroke="var(--phosphor)"
+                  className="dependency-edge"
+                  data-kind={toNode?.kind}
                   strokeDasharray={edgeDash(toNode?.kind)}
                   strokeWidth={isHovered ? 4 : Math.max(1, (edge.count / maxCount) * 6)}
                   strokeOpacity={hoveredEdgeKey === null ? 0.6 : isHovered ? 1 : 0.18}
@@ -104,7 +105,7 @@ export function Dependencies() {
               )
             })}
           </svg>
-          <div>
+          <div style={{ paddingTop: COLUMN_PADDING_TOP }}>
             {dependencyNodes.map((node) => (
               <div
                 key={node.id}
@@ -114,7 +115,9 @@ export function Dependencies() {
                 data-lit={hoveredEdge !== null && hoveredEdge.to === node.id}
                 style={{ height: ROW_HEIGHT }}
               >
-                {node.kind !== 'route' && <span className="kind dependency-kind">{node.kind}</span>}
+                {node.kind !== 'route' && <span className="kind dependency-kind" data-kind={node.kind}>
+                    {node.kind}
+                  </span>}
                 {node.label}
               </div>
             ))}

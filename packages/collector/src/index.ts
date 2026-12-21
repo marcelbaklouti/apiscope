@@ -323,6 +323,7 @@ export function createCollector(options: CollectorOptions): Collector {
         rulesRun: result.rulesRun,
         insufficientData: result.insufficientData,
         advisorEnabled: advisorConfig.enabled,
+        slowRequestMs: advisorConfig.thresholds.slowRouteP95Ms,
         windowSampleSize: result.windowSampleSize
       }
       cachedInsights = { version: versionAtStart, computedAt: now, payload }
@@ -333,6 +334,7 @@ export function createCollector(options: CollectorOptions): Collector {
         rulesRun: [],
         insufficientData: false,
         advisorEnabled: advisorConfig.enabled,
+        slowRequestMs: advisorConfig.thresholds.slowRouteP95Ms,
         error: 'analysis-failed',
         windowSampleSize: 0
       })

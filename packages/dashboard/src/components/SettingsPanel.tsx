@@ -116,8 +116,8 @@ export function SettingsPanel(): ReactNode {
         </section>
         <section className="setting">
           <div>
-            <h3>Phosphor glow</h3>
-            <p className="setting-note">Fresh marks on the scope glow and fade like phosphor. Off draws them flat.</p>
+            <h3>Light up new requests</h3>
+            <p className="setting-note">New requests light up briefly on the scope. Off draws them flat.</p>
           </div>
           <Segmented<Glow>
             label="glow"

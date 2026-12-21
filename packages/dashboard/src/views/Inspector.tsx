@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isSpanQueryEmpty } from '../lib/api'
 import { useHashRoute } from '../lib/router'
 import { useDashboardStore } from '../lib/store'
+import { RequestPrint } from '../components/RequestPrint'
 import { MetricExplainer } from '../components/MetricExplainer'
 import { bashCurlCommand, fetchSnippet, powerShellCurlCommand, reproducibleRequest, type SnippetResult } from '../lib/request-snippets'
 import { editorLabels, editorUrl, parseStack, type EditorChoice } from '../lib/stack-frames'
 import { DEFAULT_TARGET_BASE_URL, TARGET_BASE_URL_KEY, isAnyString, useStoredState } from '../lib/stored-state'
 import { EDITOR_CHOICES, usePreferences } from '../lib/preferences'
-import { formatMilliseconds, humanizeBytes, statusClass } from '../lib/format'
+import { Duration, StatusCode, useSlowRequestMs } from '../components/Signal'
+import { formatMilliseconds, humanizeBytes, type Signal } from '../lib/format'
 import type { Child, NPlusOneGroup, ReplayResult, Span, SpanDetail, SpanError, SpanQuery } from '../lib/types'
 
 function payloadBytes(payload: Span['response']): number | null {
@@ -69,7 +71,18 @@ function Waterfall({ span, childSpans }: { span: Span; childSpans: Child[] }) {
       <h3 id="timeline-heading" className="section-title">
         Where the time went
       </h3>
-      <div className="glass waterfall" data-testid="waterfall">
+      {childSpans.length > 0 && (
+        <p className="print-guide">
+          <span className="kind" data-kind="db">
+            database calls above the line
+          </span>
+          <span className="kind" data-kind="http">
+            HTTP calls below it
+          </span>
+        </p>
+      )}
+      <RequestPrint span={span} childSpans={childSpans} scale="full" />
+      <div className="waterfall" data-testid="waterfall">
         {rows.map((row, index) => (
           <div
             key={index}
@@ -133,12 +146,12 @@ function PayloadCard({ title, payload }: { title: string; payload: Span['request
           </span>
         )}
         {payload.redactedHeaders.length > 0 && (
-          <span className="section-note" data-tone="warn">
+          <span className="section-note">
             {payload.redactedHeaders.length} redacted
           </span>
         )}
         {payload.truncated && (
-          <span className="section-note" data-tone="warn">
+          <span className="section-note">
             body cut at the capture limit
           </span>
         )}
@@ -195,13 +208,15 @@ function ErrorDetails({ error }: { error: SpanError }) {
   const stackLines = useMemo(() => (error.stack === undefined ? [] : parseStack(error.stack)), [error.stack])
   const heading = error.name !== undefined && error.name !== '' && !error.message.startsWith(error.name) ? `${error.name}: ${error.message}` : error.message
   return (
-    <section className="callout" data-tone="error" data-testid="span-error">
-      <h3 className="callout-title">{heading}</h3>
-      {error.digest !== undefined && <p className="section-note">digest {error.digest}</p>}
+    <section className="error-details" data-testid="span-error">
+      <div className="callout" data-tone="error">
+        <h3 className="callout-title">{heading}</h3>
+        {error.digest !== undefined && <p>digest {error.digest}</p>}
+      </div>
       {stackLines.length > 0 && (
         <>
           <div className="toolbar">
-            <span className="section-note">Your frames are bright, library frames are dim.</span>
+            <span className="section-note">Your code is highlighted, library code is dimmed.</span>
             <label className="inline-label">
               Open in
               <select aria-label="editor for stack links" value={editor} onChange={(event) => setEditor(event.target.value as EditorChoice)}>
@@ -335,7 +350,7 @@ function ReplayPanel({ span }: { span: Span }) {
         </p>
       ))}
       {(omittedHeaders.length > 0 || unsafeHeaders.length > 0 || bodyTruncated) && (
-        <p className="note" data-tone="warn">
+        <p className="note">
           {omittedHeaders.length > 0 && `left out redacted headers: ${omittedHeaders.join(', ')}. `}
           {unsafeHeaders.length > 0 && `left out ${unsafeHeaders.length} malformed ${unsafeHeaders.length === 1 ? 'header' : 'headers'} from copies. `}
           {bodyTruncated && 'the captured request body was truncated, the replay sends what was captured.'}
@@ -350,10 +365,8 @@ function ReplayPanel({ span }: { span: Span }) {
         <div data-testid="replay-result">
           <p className="replay-summary">
             Answered{' '}
-            <span className="figure" data-status={statusClass(result.statusCode)}>
-              {result.statusCode}
-            </span>
-            {result.statusCode !== span.statusCode && <>{' '}(<span data-tone="warn">was {span.statusCode}</span>)</>} in{' '}
+            <StatusCode code={result.statusCode} />
+            {result.statusCode !== span.statusCode && <> (was {span.statusCode})</>} in{' '}
             <span className="figure">{formatMilliseconds(result.durationMs)}</span>,{' '}
             <span className="figure">{formatMilliseconds(Math.abs(durationDelta))}</span> {durationDelta >= 0 ? 'slower' : 'faster'} than the captured request.
           </p>
@@ -369,6 +382,28 @@ function ReplayPanel({ span }: { span: Span }) {
   )
 }
 
+function StateFilter({ query, onChange }: { query: SpanQuery; onChange: (patch: Partial<SpanQuery>) => void }): ReactNode {
+  const slowRequestMs = String(useSlowRequestMs())
+  const status = normalizeStatusInput(query.status ?? '')
+  const minDurationMs = query.minDurationMs ?? ''
+  const everyState = { errors: false, status: '', minDurationMs: '' }
+  const options: Array<{ label: string; signal?: Signal; patch: Partial<SpanQuery>; active: boolean }> = [
+    { label: 'All', patch: everyState, active: query.errors !== true && status === '' && minDurationMs === '' },
+    { label: 'Server errors', signal: 'server', patch: { ...everyState, errors: true }, active: query.errors === true },
+    { label: 'Client errors', signal: 'client', patch: { ...everyState, status: '4xx' }, active: status === '4xx' },
+    { label: 'Slow', signal: 'slow', patch: { ...everyState, minDurationMs: slowRequestMs }, active: minDurationMs === slowRequestMs }
+  ]
+  return (
+    <div className="segmented state-filter" role="group" aria-label="state filter">
+      {options.map((option) => (
+        <button key={option.label} type="button" data-signal={option.signal} aria-pressed={option.active} onClick={() => onChange(option.patch)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 interface FilterControlsProps {
   query: SpanQuery
   onChange: (patch: Partial<SpanQuery>) => void
@@ -380,6 +415,7 @@ interface FilterControlsProps {
 function FilterControls({ query, onChange, methods, routePatterns, appNames }: FilterControlsProps) {
   return (
     <div className="toolbar" data-testid="span-filters">
+      <StateFilter query={query} onChange={onChange} />
       <select aria-label="method filter" value={query.method ?? ''} onChange={(event) => onChange({ method: event.target.value })}>
         <option value="">All methods</option>
         {methods.map((method) => (
@@ -422,10 +458,6 @@ function FilterControls({ query, onChange, methods, routePatterns, appNames }: F
         value={query.minDurationMs ?? ''}
         onChange={(event) => onChange({ minDurationMs: event.target.value })}
       />
-      <label className="inline-label">
-        <input type="checkbox" checked={query.errors === true} onChange={(event) => onChange({ errors: event.target.checked })} />
-        Errors only
-      </label>
     </div>
   )
 }
@@ -472,11 +504,14 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
   const lateChildren = useDashboardStore((state) => (spanId === null ? undefined : state.childSpansByParent[spanId]))
   const { navigate } = useHashRoute()
   const [detail, setDetail] = useState<SpanDetail | null>(null)
-  const [filters, setFilters] = useState<SpanQuery>(() => {
-    const prefill = useDashboardStore.getState().requestFilterPrefill
-    if (prefill !== null) useDashboardStore.getState().setRequestFilterPrefill(null)
-    return prefill ?? {}
-  })
+  const filterPrefill = useDashboardStore((state) => state.requestFilterPrefill)
+  const setFilterPrefill = useDashboardStore((state) => state.setRequestFilterPrefill)
+  const [filters, setFilters] = useState<SpanQuery>(filterPrefill ?? {})
+  useEffect(() => {
+    if (filterPrefill === null) return
+    setFilters(filterPrefill)
+    setFilterPrefill(null)
+  }, [filterPrefill, setFilterPrefill])
   const [targetBaseUrl] = useStoredState(TARGET_BASE_URL_KEY, DEFAULT_TARGET_BASE_URL, isAnyString)
   const [clearError, setClearError] = useState<string | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
@@ -610,7 +645,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
             Export HAR
           </a>
           <button type="button" className="key" data-tone="danger" onClick={() => void clearAll()} data-testid="clear-spans">
-            Clear
+            Delete all
           </button>
         </div>
         {server.error !== null && (
@@ -655,10 +690,12 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
                         <span className="path">{span.actualPath}</span>
                       </a>
                     </td>
-                    <td className="num" data-status={statusClass(span.statusCode)}>
-                      {span.statusCode}
+                    <td className="num">
+                      <StatusCode code={span.statusCode} />
                     </td>
-                    <td className="num">{formatMilliseconds(span.timing.duration)}</td>
+                    <td className="num">
+                      <Duration milliseconds={span.timing.duration} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -681,11 +718,7 @@ export function Inspector({ spanId, loadRunId = null }: { spanId: string | null;
                 <span className="method">{detail.span.method}</span> <span className="path">{detail.span.actualPath}</span>
               </h2>
               <p className="detail-lede">
-                Answered{' '}
-                <span className="figure" data-status={statusClass(detail.span.statusCode)}>
-                  {detail.span.statusCode}
-                </span>{' '}
-                after <span className="figure">{formatMilliseconds(detail.span.timing.duration)}</span> at{' '}
+                Answered <StatusCode code={detail.span.statusCode} /> after <Duration milliseconds={detail.span.timing.duration} /> at{' '}
                 <span className="figure">{new Date(detail.span.timing.start).toLocaleTimeString()}</span>.{' '}
                 {detail.span.routePattern === null ? 'No route matched.' : (
                   <>

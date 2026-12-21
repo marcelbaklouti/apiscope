@@ -4,6 +4,7 @@ import { useLiveConnection } from './lib/live'
 import { useDashboardStore } from './lib/store'
 import { usePreferences } from './lib/preferences'
 import { Scope } from './components/Scope'
+import { TrafficSummary } from './components/TrafficSummary'
 import { CommandPalette } from './components/CommandPalette'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Wordmark } from './components/BrandMark'
@@ -55,7 +56,7 @@ const DESTINATIONS: Array<{ area: Area; label: string; hint: string }> = [
   { area: 'now', label: 'Now', hint: 'Live traffic and what to fix' },
   { area: 'requests', label: 'Requests', hint: 'Every captured request' },
   { area: 'routes', label: 'Routes', hint: 'Endpoints and their latency' },
-  { area: 'load', label: 'Load', hint: 'Load tests and their results' },
+  { area: 'load', label: 'Load tests', hint: 'Load tests and their results' },
   { area: 'system', label: 'System', hint: 'Dependencies and CPU profiles' }
 ]
 
@@ -95,20 +96,21 @@ function SourceLine({ connected }: { connected: boolean }): ReactNode {
   else if (connectedApps.length === 1) message = `Receiving from ${connectedApps[0]}`
   else message = `Receiving from ${connectedApps.length} apps`
   return (
-    <p className="source-line" data-testid="connection" data-connected={connected} role="status">
+    <p className="source-line" data-testid="connection" data-connected={connected} data-receiving={connected && connectedApps.length > 0} role="status">
       {message}
       {connected && droppedTotal > 0 && <>, <span data-tone="warn">{droppedTotal.toLocaleString()} events dropped</span></>}
     </p>
   )
 }
 
-function TopBar({ connected }: { connected: boolean }): ReactNode {
+function TopBar({ connected, area }: { connected: boolean; area: Area }): ReactNode {
   const openSettings = usePreferences((state) => state.openSettings)
   return (
     <header className="topbar">
       <a className="wordmark-link" href="#/now" aria-label="apiscope, go to Now">
         <Wordmark />
       </a>
+      <Softkeys area={area} />
       <SourceLine connected={connected} />
       <div className="topbar-actions">
         <button type="button" className="quiet-key" onClick={() => window.dispatchEvent(new CustomEvent('apiscope:palette'))}>
@@ -140,31 +142,6 @@ function Softkeys({ area }: { area: Area }): ReactNode {
         </a>
       ))}
     </nav>
-  )
-}
-
-function MarkKey(): ReactNode {
-  return (
-    <p className="mark-key">
-      <span>
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <circle cx="5" cy="5" r="3" fill="currentColor" />
-        </svg>
-        ok
-      </span>
-      <span>
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <circle cx="5" cy="5" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        </svg>
-        client error
-      </span>
-      <span>
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M5 1 9 5 5 9 1 5Z" fill="currentColor" />
-        </svg>
-        server error
-      </span>
-    </p>
   )
 }
 
@@ -204,13 +181,10 @@ function DashboardShell() {
 
   return (
     <div className="instrument" data-area={area}>
-      <TopBar connected={connected} />
+      <TopBar connected={connected} area={area} />
       <section className="front" aria-label="live latency">
         <Scope size={area === 'now' ? 'hero' : 'compact'} />
-        <div className="front-row">
-          <Softkeys area={area} />
-          <MarkKey />
-        </div>
+        <TrafficSummary />
       </section>
       <main className="area">{!redirecting && <AreaContent area={area} segments={segments} />}</main>
       <SettingsPanel />

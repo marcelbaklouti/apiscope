@@ -30,6 +30,7 @@ export function useLiveConnection(): boolean {
         const store = useDashboardStore.getState()
         store.hydrate(spans, routes)
         store.hydrateApps(apps)
+        store.setInsights(await api.insights())
       } catch {}
     }
 
