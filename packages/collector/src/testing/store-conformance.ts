@@ -306,10 +306,12 @@ export function runStoreConformance(
       await store.init()
       const owned = span({ id: 'shared-span', actualPath: '/billing/1' })
       await store.insertBatch('billing', { spans: [owned], childSpans: [] })
-      await store.insertBatch('intruder', {
+      const outcome = await store.insertBatch('intruder', {
         spans: [span({ id: 'shared-span', actualPath: '/forged', statusCode: 500, timing: { start: 2000, ttfb: null, duration: 1 } }), span({ id: 'own-span' })],
         childSpans: []
       })
+      expect(outcome?.refusedSpanIds).toEqual(['shared-span'])
+      expect((await store.insertBatch('billing', { spans: [owned], childSpans: [] }))?.refusedSpanIds).toEqual([])
       expect((await store.spanById('shared-span'))?.span).toEqual(owned)
       expect((await store.spanById('own-span'))?.span.id).toEqual('own-span')
       expect((await store.searchSpans({ appName: 'billing' }, 10)).map((entry) => entry.actualPath)).toEqual(['/billing/1'])

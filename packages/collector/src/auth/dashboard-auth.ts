@@ -12,7 +12,7 @@ import { createOidcAuthorizationPolicy, type OidcAuthorizationPolicyConfig } fro
 import { assertArgon2Hashes, createDecoyHashSelector } from './password-hash'
 import { createSessionCodec, type SessionCodec, type VerifiedSession } from './session'
 import { createTrustedProxyMatcher } from './trusted-proxies'
-import { createVerificationGate, VerificationQueueFullError } from './verification-gate'
+import { createConcurrencyGate, QueueFullError } from '../concurrency-gate'
 
 export interface DashboardIdentity {
   subject: string
@@ -49,6 +49,7 @@ export type DashboardAuthConfig =
   | { mode: 'proxy'; userHeader: string; nameHeader?: string; trustedProxies: readonly string[] }
 
 export interface LoginThrottleSettings {
+  bodyTimeoutMs?: number
   maxFailures?: number
   maxFailuresPerUsernameNetwork?: number
   windowMs?: number
@@ -76,6 +77,7 @@ const countersPerClient = 3
 const defaultFailureWindowMs = 15 * 60 * 1000
 const defaultMaxConcurrentVerifications = 2
 const defaultMaxQueuedVerifications = 32
+const defaultLoginBodyTimeoutMs = 5000
 const verificationQueueRetryAfterSeconds = 2
 
 function headerValue(request: IncomingMessage, name: string): string | null {
@@ -121,9 +123,9 @@ function isJsonContentType(request: IncomingMessage): boolean {
   return mediaType === 'application/json'
 }
 
-type BodyReadResult = { kind: 'complete'; body: Buffer } | { kind: 'too-large' }
+type BodyReadResult = { kind: 'complete'; body: Buffer } | { kind: 'too-large' } | { kind: 'too-slow' }
 
-function readBodyWithinLimit(request: IncomingMessage, limitBytes: number): Promise<BodyReadResult> {
+function readBodyWithinLimit(request: IncomingMessage, limitBytes: number, timeoutMs: number): Promise<BodyReadResult> {
   const declaredLength = Number(headerValue(request, 'content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > limitBytes) return Promise.resolve({ kind: 'too-large' })
   if (request.readableEnded) return Promise.resolve({ kind: 'complete', body: Buffer.alloc(0) })
@@ -131,7 +133,13 @@ function readBodyWithinLimit(request: IncomingMessage, limitBytes: number): Prom
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let receivedBytes = 0
+    const deadline = setTimeout(() => {
+      stopListening()
+      request.pause()
+      resolve({ kind: 'too-slow' })
+    }, timeoutMs)
     function stopListening(): void {
+      clearTimeout(deadline)
       request.off('data', onData)
       request.off('end', onEnd)
       request.off('error', onError)
@@ -183,7 +191,18 @@ interface SessionManager {
   logout: RouteHandler
 }
 
-function createSessionManager(codec: SessionCodec, sharedState: SharedState, isStillAuthorized: (session: VerifiedSession) => boolean): SessionManager {
+interface SessionStateOptions {
+  sharedState: SharedState
+  acceptIssuedSince: number
+}
+
+function sessionStateFor(sharedState: SharedState | undefined, createLocalState: () => SharedState): SessionStateOptions {
+  if (sharedState !== undefined) return { sharedState, acceptIssuedSince: 0 }
+  return { sharedState: createLocalState(), acceptIssuedSince: Math.floor(Date.now() / 1000) * 1000 }
+}
+
+function createSessionManager(codec: SessionCodec, state: SessionStateOptions, isStillAuthorized: (session: VerifiedSession) => boolean): SessionManager {
+  const { sharedState, acceptIssuedSince } = state
   const revocationListeners = new Set<(sessionId: string) => void>()
   const revocationKey = (sessionId: string): string => `session:revoked:${sessionId}`
 
@@ -191,7 +210,7 @@ function createSessionManager(codec: SessionCodec, sharedState: SharedState, isS
     const token = readCookie(request, sessionCookieName)
     if (token === null) return null
     const session = await codec.verify(token)
-    if (session === null || !isStillAuthorized(session)) return null
+    if (session === null || session.issuedAt < acceptIssuedSince || !isStillAuthorized(session)) return null
     return (await sharedState.hasMarker(revocationKey(session.sessionId))) ? null : session
   }
 
@@ -254,9 +273,10 @@ function createPasswordAuthenticator(
   assertArgon2Hashes(passwordHashes)
   const decoyHashFor = createDecoyHashSelector(passwordHashes, config.sessionSecret)
   const settings = options.loginThrottle ?? {}
-  const sharedState =
-    options.sharedState ??
+  const sessionState = sessionStateFor(options.sharedState, () =>
     createInProcessSharedState(settings.maxTrackedClients === undefined ? {} : { maxCounters: settings.maxTrackedClients * countersPerClient })
+  )
+  const { sharedState } = sessionState
   const maxFailures = settings.maxFailures ?? defaultMaxFailures
   const throttle = createLoginThrottle({
     sharedState,
@@ -264,7 +284,7 @@ function createPasswordAuthenticator(
     maxFailuresPerUsernameNetwork: settings.maxFailuresPerUsernameNetwork ?? maxFailures * usernameNetworkFailureFactor,
     windowMs: settings.windowMs ?? defaultFailureWindowMs
   })
-  const verificationGate = createVerificationGate({
+  const verificationGate = createConcurrencyGate({
     maxConcurrent: settings.maxConcurrentVerifications ?? defaultMaxConcurrentVerifications,
     maxQueued: settings.maxQueuedVerifications ?? defaultMaxQueuedVerifications
   })
@@ -272,7 +292,7 @@ function createPasswordAuthenticator(
   const clientAddressOf = createClientAddressResolver(trustedProxies)
   const usersByName = new Map(config.users.map((user) => [user.username, user]))
   const credentialVersions = new Map([...usersByName.values()].map((user) => [user.username, passwordCredentialVersion(config.sessionSecret, user)]))
-  const sessions = createSessionManager(codec, sharedState, (session) => {
+  const sessions = createSessionManager(codec, sessionState, (session) => {
     const currentVersion = credentialVersions.get(session.subject)
     if (session.mode !== 'password' || currentVersion === undefined || session.credentialVersion === undefined) return false
     return constantTimeEqual(currentVersion, session.credentialVersion)
@@ -305,7 +325,11 @@ function createPasswordAuthenticator(
     }
     const { attempt } = admission
     try {
-      const bodyResult = await readBodyWithinLimit(request, maxLoginBodyBytes)
+      const bodyResult = await readBodyWithinLimit(request, maxLoginBodyBytes, settings.bodyTimeoutMs ?? defaultLoginBodyTimeoutMs)
+      if (bodyResult.kind === 'too-slow') {
+        sendJsonResponse(response, 408, { error: 'request-timeout' }, { connection: 'close' })
+        return
+      }
       if (bodyResult.kind === 'too-large') {
         sendJsonResponse(response, 413, { error: 'payload-too-large', limitBytes: maxLoginBodyBytes }, { connection: 'close' })
         return
@@ -343,7 +367,7 @@ function createPasswordAuthenticator(
       setSessionCookie(response, token)
       sendJsonResponse(response, 200, { ok: true })
     } catch (error) {
-      if (!(error instanceof VerificationQueueFullError)) throw error
+      if (!(error instanceof QueueFullError)) throw error
       sendJsonResponse(response, 503, { error: 'login-busy' }, { 'retry-after': String(verificationQueueRetryAfterSeconds) })
     } finally {
       await attempt.release()
@@ -371,7 +395,7 @@ async function createOidcAuthenticator(
   const sessionSecret = new TextEncoder().encode(config.sessionSecret)
   const codec = createSessionCodec(sessionSecret)
   const policy = createOidcAuthorizationPolicy(config)
-  const sessions = createSessionManager(codec, options.sharedState ?? createInProcessSharedState(), (session) => {
+  const sessions = createSessionManager(codec, sessionStateFor(options.sharedState, () => createInProcessSharedState()), (session) => {
     if (session.mode !== 'oidc') return false
     return policy.admits({ sub: session.subject, email: session.verifiedEmail, email_verified: session.verifiedEmail !== undefined })
   })

@@ -34,6 +34,10 @@ export class KeptSpanLedger {
     this.trackedSpanCount += 1
   }
 
+  forget(appName: string, spanId: string): void {
+    if (this.childCountsByApp.get(appName)?.delete(spanId) === true) this.trackedSpanCount -= 1
+  }
+
   trim(appName: string): void {
     const childCounts = this.childCountsByApp.get(appName)
     if (childCounts !== undefined && childCounts.size > this.maxSpansPerApp * (1 + EVICTION_SLACK)) {

@@ -5,9 +5,20 @@ export const REDACTED_VALUE = '[redacted]'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: false })
 const NAME_SET_CACHE_LIMIT = 64
-const sensitiveParameterPattern = /token(?!s|iz)|secret|passw|passphrase|signature|credential|jwt|assertion|api_?key|access_?key|private_?key/
-const sensitiveHeaderPattern = /token(?!s|iz)|secret|passw|signature|credential|jwt|assertion|session|cookie|authorization|api-?key/
-const embeddedParameterPattern = /([?&#])([^=&#?\s]+)=([^&#\s>"']*)/g
+const NESTED_URL_DEPTH_LIMIT = 3
+const sensitiveParameterPattern = new RegExp(
+  [
+    'token(?!s|iz)|secret|passw|passphrase|passcode|signature|credential|jwt|assertion|verifier|samlre(quest|sponse)',
+    'session(?!s)|(^|_)sess(_|$)|sess_?id|(^|_)otp|otp$|(^|_)pin$',
+    '(auth|verification|reset|login|invite|recovery|backup)_?code',
+    '(api|access|private|auth|app|user|subscription|functions?|license|encryption|signing|master|shared|client|account|consumer|service)_?key'
+  ].join('|')
+)
+const sensitiveHeaderPattern = /token(?!s|iz)|secret|passw|signature|credential|jwt|assertion|session|cookie|authorization|passcode|(^|-)otp|(^|-)pass$|(^|-)pin$|(api|auth|access|master|functions|subscription|app|private|signing|client)-?key/
+const embeddedParameterPattern = /([?&#;])([^=&#?;\s]+)=([^&#\s>"]*)/g
+const urlCredentialsPattern = /(:\/\/)[^\s/?#"'<>]+@/g
+const pathParameterPattern = /;([^=;/?#]+)=([^;/?#]*)/g
+const encodedUrlDelimiterPattern = /%(3f|23|26|3b)/i
 
 function createNameSetResolver(
   defaults: readonly string[],
@@ -35,9 +46,13 @@ function normalizeParameterName(name: string): string {
   return name.toLowerCase().replace(/-/g, '_')
 }
 
+function separateWords(name: string): string {
+  return normalizeParameterName(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
+}
+
 function matchesSensitiveParameter(name: string, sensitiveNames: ReadonlySet<string>): boolean {
   const normalized = normalizeParameterName(name)
-  if (sensitiveNames.has(normalized) || sensitiveParameterPattern.test(normalized)) return true
+  if (sensitiveNames.has(normalized) || sensitiveParameterPattern.test(normalized) || sensitiveParameterPattern.test(separateWords(name))) return true
   const innermostName = normalized.split(/[.[\]]+/).filter((part) => part !== '').at(-1)
   return innermostName !== undefined && sensitiveNames.has(innermostName)
 }
@@ -51,11 +66,22 @@ export function isSensitiveHeaderName(name: string, additionalRedacted: string[]
   return resolveRedactedHeaderNames(additionalRedacted).has(lowered) || sensitiveHeaderPattern.test(lowered)
 }
 
+function mayContainParameters(value: string): boolean {
+  return value.indexOf('?') !== -1 || value.indexOf('#') !== -1 || value.indexOf(';') !== -1
+}
+
 function redactEmbeddedParameters(value: string, sensitiveNames: ReadonlySet<string>): string {
-  if (value.indexOf('?') === -1 && value.indexOf('#') === -1) return value
-  return value.replace(embeddedParameterPattern, (match, separator: string, rawName: string) =>
-    matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames) ? `${separator}${rawName}=${REDACTED_VALUE}` : match
+  const withoutCredentials = value.indexOf('@') === -1 ? value : value.replace(urlCredentialsPattern, `$1${REDACTED_VALUE}@`)
+  if (!mayContainParameters(withoutCredentials)) return withoutCredentials
+  return withoutCredentials.replace(embeddedParameterPattern, (match, separator: string, rawName: string, rawValue: string) =>
+    matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames)
+      ? `${separator}${rawName}=${REDACTED_VALUE}`
+      : `${separator}${rawName}=${redactParameterValue(rawValue, sensitiveNames, 0)}`
   )
+}
+
+export function redactTextWithUrls(text: string, additionalRedactedQueryParams: string[] = []): string {
+  return redactEmbeddedParameters(text, resolveRedactedQueryNames(additionalRedactedQueryParams))
 }
 
 export function redactHeaders(
@@ -109,39 +135,87 @@ export function buildCapturedPayload(
 function decodeParameterName(rawName: string): string {
   const plusDecoded = rawName.replace(/\+/g, ' ')
   try {
-    return decodeURIComponent(plusDecoded).toLowerCase()
+    return decodeURIComponent(plusDecoded)
   } catch {
-    return plusDecoded.toLowerCase()
+    return plusDecoded
   }
 }
 
-function redactParameterList(parameterList: string, sensitiveNames: ReadonlySet<string>): string {
+function redactParameterValue(rawValue: string, sensitiveNames: ReadonlySet<string>, depth: number): string {
+  const list = rawValue.indexOf(';') === -1 ? rawValue : redactSemicolonParameters(rawValue, sensitiveNames)
+  if (depth >= NESTED_URL_DEPTH_LIMIT || !encodedUrlDelimiterPattern.test(list)) return list
+  try {
+    const decoded = decodeURIComponent(list)
+    const isParameterList = decoded.indexOf('?') === -1 && decoded.indexOf('#') === -1
+    const redacted = isParameterList
+      ? redactParameterList(redactPathParameters(decoded, sensitiveNames), sensitiveNames, depth + 1)
+      : redactUrl(decoded, sensitiveNames, depth + 1)
+    return redacted === decoded ? list : encodeURIComponent(redacted)
+  } catch {
+    return list
+  }
+}
+
+function redactSemicolonParameters(rawValue: string, sensitiveNames: ReadonlySet<string>): string {
+  const kept: string[] = []
+  let continuesRedactedValue = false
+  for (const [index, segment] of rawValue.split(';').entries()) {
+    const separatorIndex = segment.indexOf('=')
+    if (index === 0 || separatorIndex === -1) {
+      if (!continuesRedactedValue) kept.push(segment)
+      continue
+    }
+    const rawName = segment.slice(0, separatorIndex)
+    continuesRedactedValue = matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames)
+    kept.push(continuesRedactedValue ? `${rawName}=${REDACTED_VALUE}` : segment)
+  }
+  return kept.join(';')
+}
+
+function redactParameterList(parameterList: string, sensitiveNames: ReadonlySet<string>, depth: number): string {
   return parameterList
     .split('&')
     .map((parameter) => {
       const separatorIndex = parameter.indexOf('=')
       if (separatorIndex === -1) return parameter
       const rawName = parameter.slice(0, separatorIndex)
-      return matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames) ? `${rawName}=${REDACTED_VALUE}` : parameter
+      if (matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames)) return `${rawName}=${REDACTED_VALUE}`
+      return `${rawName}=${redactParameterValue(parameter.slice(separatorIndex + 1), sensitiveNames, depth)}`
     })
     .join('&')
 }
 
+function redactPathParameters(path: string, sensitiveNames: ReadonlySet<string>): string {
+  if (path.indexOf(';') === -1) return path
+  return path.replace(pathParameterPattern, (match, rawName: string) =>
+    matchesSensitiveParameter(decodeParameterName(rawName), sensitiveNames) ? `;${rawName}=${REDACTED_VALUE}` : match
+  )
+}
+
+function redactFragment(fragment: string, sensitiveNames: ReadonlySet<string>, depth: number): string {
+  const queryIndex = fragment.indexOf('?')
+  if (queryIndex === -1) return redactParameterList(fragment, sensitiveNames, depth)
+  return `${redactPathParameters(fragment.slice(0, queryIndex), sensitiveNames)}?${redactParameterList(fragment.slice(queryIndex + 1), sensitiveNames, depth)}`
+}
+
+function redactUrl(url: string, sensitiveNames: ReadonlySet<string>, depth: number): string {
+  const fragmentIndex = url.indexOf('#')
+  const beforeFragment = fragmentIndex === -1 ? url : url.slice(0, fragmentIndex)
+  const fragment = fragmentIndex === -1 ? null : url.slice(fragmentIndex + 1)
+  const queryIndex = beforeFragment.indexOf('?')
+  const path = queryIndex === -1 ? beforeFragment : beforeFragment.slice(0, queryIndex)
+  const query = queryIndex === -1 ? null : beforeFragment.slice(queryIndex + 1)
+  const redactedQuery = query === null ? '' : `?${redactParameterList(query, sensitiveNames, depth)}`
+  const redactedFragment = fragment === null ? '' : `#${redactFragment(fragment, sensitiveNames, depth)}`
+  return `${redactPathParameters(path, sensitiveNames)}${redactedQuery}${redactedFragment}`
+}
+
 export function redactUrlQuery(url: string, additionalParams: string[] = []): string {
   if (typeof url !== 'string') return ''
-  if (url.indexOf('?') === -1 && url.indexOf('#') === -1) return url
+  if (!mayContainParameters(url)) return url
   try {
-    const sensitiveNames = resolveRedactedQueryNames(additionalParams)
-    const fragmentIndex = url.indexOf('#')
-    const beforeFragment = fragmentIndex === -1 ? url : url.slice(0, fragmentIndex)
-    const fragment = fragmentIndex === -1 ? null : url.slice(fragmentIndex + 1)
-    const queryIndex = beforeFragment.indexOf('?')
-    const base = queryIndex === -1 ? beforeFragment : beforeFragment.slice(0, queryIndex)
-    const query = queryIndex === -1 ? null : beforeFragment.slice(queryIndex + 1)
-    const redactedQuery = query === null ? '' : `?${redactParameterList(query, sensitiveNames)}`
-    const redactedFragment = fragment === null ? '' : `#${redactParameterList(fragment, sensitiveNames)}`
-    return `${base}${redactedQuery}${redactedFragment}`
+    return redactUrl(url, resolveRedactedQueryNames(additionalParams), 0)
   } catch {
-    return url.split(/[?#]/)[0] ?? ''
+    return url.split(/[?#;]/)[0] ?? ''
   }
 }

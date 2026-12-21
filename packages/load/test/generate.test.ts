@@ -1,3 +1,4 @@
+import { bodyContainsSecret, redactSecretQueryValues } from '../src/secret-content'
 import { describe, expect, it } from 'vitest'
 import type { RequestSpan } from '@apiscope/core'
 import { generateScenario } from '../src/generate'
@@ -142,5 +143,24 @@ describe('generateScenario', () => {
       '/pay?cvv=[redacted]&iban=[redacted]',
       '/items?user[pw]=[redacted]&page=3'
     ])
+  })
+})
+
+describe('secrets found in the 0.2.2 verification', () => {
+  it.each([
+    'user=a&pin=4711', 'pin=4711&user=a', 'user_pin=4711&a=b', '<pin>4711</pin>', '{"a":1}\n{"pin":"4711"}', 'mutation { login(pin:"4711") { ok } }',
+    '--x\r\nContent-Disposition: form-data; name="pin"\r\n\r\n4711\r\n--x--'
+  ])('treats %j as a body with a secret', (body) => {
+    expect(bodyContainsSecret(body)).toBe(true)
+  })
+
+  it.each([
+    ['/x?sess=SEKRET', '/x?sess=[redacted]'],
+    ['/x?k=eyJhbGciOiJIUzI1NiJ9.abc.def', '/x?k=[redacted]'],
+    ['/reset/eyJhbGciOiJIUzI1NiJ9.abc.def/confirm', '/reset/[redacted]/confirm'],
+    ['/x;jsessionid=SEKRET', '/x;jsessionid=[redacted]'],
+    ['/products/12?page=2', '/products/12?page=2']
+  ])('rewrites %s', (path, expected) => {
+    expect(redactSecretQueryValues(path)).toBe(expected)
   })
 })

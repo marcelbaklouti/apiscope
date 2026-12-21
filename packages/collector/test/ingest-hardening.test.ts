@@ -87,11 +87,39 @@ describe('ingest bounds', () => {
     const startingAt = (id: string, start: number) => span({ id, timing: { start, ttfb: null, duration: 1 } })
     await processor.ingestSpans(
       'demo',
-      [startingAt('parent', 8e15), startingAt('skewed', serverNow + 60_000), startingAt('old', 1000)],
+      [startingAt('parent', 8e15), startingAt('slightly-ahead', serverNow + 4000), startingAt('old', 1000)],
       [child('late', { timing: { start: 8e15, ttfb: null, duration: 1 } })]
     )
-    expect(batches[0]?.spans.map((entry) => entry.timing.start)).toEqual([serverNow, serverNow + 60_000, 1000])
+    expect(batches[0]?.spans.map((entry) => entry.timing.start)).toEqual([serverNow, serverNow + 4000, 1000])
     expect(batches[0]?.childSpans[0]?.timing.start).toBe(serverNow)
+  })
+
+  it('shifts a whole batch when the clock of the app is ahead, so the waterfall stays intact', async () => {
+    const { processor, batches } = setup()
+    const ahead = serverNow + 299_000
+    await processor.ingestSpans(
+      'demo',
+      [span({ timing: { start: ahead, ttfb: null, duration: 4000 } })],
+      [child('late', { timing: { start: ahead + 2500, ttfb: null, duration: 1 } })]
+    )
+    expect(batches[0]?.spans[0]?.timing.start).toBe(serverNow - 2500)
+    expect(batches[0]?.childSpans[0]?.timing.start).toBe(serverNow)
+  })
+
+  it('does not publish spans and children that the store refused', async () => {
+    const published: Array<{ spans: string[]; childSpans: string[] }> = []
+    const droppedCounts: number[] = []
+    const store = { insertBatch: async () => ({ refusedSpanIds: ['parent'] }) } as unknown as SpanStore
+    const hub = new LiveHub()
+    hub.subscribe((event) => {
+      if (event.type === 'spans') published.push({ spans: event.spans.map(({ id }) => id), childSpans: event.childSpans.map(({ id }) => id) })
+      if (event.type === 'dropped') droppedCounts.push(event.droppedCount)
+    })
+    const processor = new IngestProcessor(store, hub, createKeepAllSampler(), createMetrics(), undefined, { now: () => serverNow })
+    await processor.ingestSpans('intruder', [span(), span({ id: 'own' })], [child('forged'), child('genuine', { parentSpanId: 'own' })])
+    await processor.ingestSpans('intruder', [], [child('forged-later')])
+    expect(published).toEqual([{ spans: ['own'], childSpans: ['genuine'] }])
+    expect(droppedCounts).toEqual([2])
   })
 
   it('refuses spans that skipped wire validation and counts them as dropped', async () => {

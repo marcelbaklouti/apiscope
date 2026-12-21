@@ -44,3 +44,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "ingress.enabled is true but ingress.tls.enabled is false, so ingest tokens and dashboard passwords would cross the network in cleartext. Set ingress.tls.enabled=true and ingress.tls.secretName, or set ingress.allowInsecure=true to accept that" -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "apiscope.requireTrustedProxies" -}}
+{{- if not .Values.trustedProxies -}}
+{{- fail "trustedProxies is required when ingress.enabled is true: list the addresses or CIDR ranges of the ingress controller pods. Without them every visitor shares one login limit, and a single visitor can lock everyone out" -}}
+{{- end -}}
+{{- end -}}

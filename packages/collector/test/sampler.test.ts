@@ -62,6 +62,21 @@ describe('createTailSampler', () => {
     expect(sampler.keep(unmatched(1001, 10))).toBe(false)
   })
 
+  it('compares requests without a route pattern with earlier requests to the same path', () => {
+    const sampler = createTailSampler({ baseProbability: 0, random: () => 0.99 })
+    const unmatched = (actualPath: string, duration: number) => span({ method: 'POST', routePattern: null, actualPath, timing: { start: 0, ttfb: null, duration } })
+    for (let index = 0; index < 450; index += 1) sampler.keep(index % 10 === 0 ? unmatched('/report', 3000) : unmatched('/ping', 5))
+    expect(sampler.keep(unmatched('/ping', 2500))).toBe(true)
+    expect(sampler.keep(unmatched('/never-seen', 60_000))).toBe(true)
+  })
+
+  it('keeps the memory of real routes while visitors request many unknown paths', () => {
+    const sampler = createTailSampler({ baseProbability: 0, random: () => 0.99 })
+    for (let index = 0; index < 100; index += 1) sampler.keep(span({ routePattern: '/pay' }))
+    for (let index = 0; index < 5000; index += 1) sampler.keep(span({ routePattern: null, actualPath: `/unknown/${index}` }))
+    expect(sampler.keep(span({ routePattern: '/pay', timing: { start: 0, ttfb: null, duration: 5000 } }))).toBe(true)
+  })
+
   it('does not let one app move the outlier threshold of another app', () => {
     const sampler = createTailSampler({ baseProbability: 0, random: () => 0.99 })
     for (let index = 0; index < 200; index += 1) sampler.keep(span({}), 'billing')

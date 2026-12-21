@@ -80,6 +80,13 @@ describe('generate-scenario from a running collector', () => {
     expect(received).toHaveLength(1)
   })
 
+  it.each(['127.0.0.1:PORT', 'ws://127.0.0.1:PORT/ws/ingest', 'http://127.0.0.1:PORT/'])('accepts the collector address %s like the adapters do', async (address) => {
+    const { port, received } = await projectWithCollector(generateScenario({ spans: [capturedSpan()], baseUrl }))
+    vi.stubEnv('APISCOPE_COLLECTOR_URL', address.replace('PORT', String(port)))
+    await generateIn(mkdtempSync(join(tmpdir(), 'apiscope-generate-')))
+    expect(received).toHaveLength(1)
+  })
+
   it('still works next to a config file that does not validate', async () => {
     const { directory, port, received } = await projectWithCollector(generateScenario({ spans: [capturedSpan()], baseUrl }))
     writeFileSync(join(directory, 'apiscope.config.ts'), 'export default { ci: { scenarios: [] } }\n')

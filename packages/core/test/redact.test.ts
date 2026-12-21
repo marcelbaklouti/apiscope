@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { BODY_CAPTURE_LIMIT_BYTES } from '../src/constants'
 import { DEFAULT_REDACTED_HEADERS, DEFAULT_REDACTED_QUERY_PARAMS } from '../src/constants'
-import { buildCapturedPayload, capBody, redactHeaders, redactUrlQuery, REDACTED_VALUE } from '../src/redact'
+import { buildCapturedPayload, capBody, redactHeaders, redactTextWithUrls, redactUrlQuery, REDACTED_VALUE } from '../src/redact'
+import { toSpanError } from '../src/capture'
 import * as fc from 'fast-check'
 
 describe('redactHeaders', () => {
@@ -141,5 +142,43 @@ describe('redactUrlQuery', () => {
         expect(redactUrlQuery(`https://h.example/p?a=1&token=${secretValue}&b=2`)).not.toContain(secretValue)
       })
     )
+  })
+})
+
+describe('credential names and positions found in the 0.2.2 verification', () => {
+  it.each([
+    'session_key', 'sess', 'otp_code', 'otpCode', 'verification_code', 'passcode', 'pin', 'userPin', 'jsessionid', 'phpsessid', 'auth_key', 'authkey',
+    'auth_code', 'subscription-key', 'app_key', 'user_key', 'x-functions-key', 'license_key', 'encryption_key', 'oauth_verifier', 'code_verifier', 'SAMLRequest'
+  ])('redacts the query parameter %s', (name) => {
+    expect(redactUrlQuery(`/p?${name}=SEKRET&page=2`)).toBe(`/p?${name}=[redacted]&page=2`)
+  })
+
+  it.each(['sort_key', 'partition_key', 'footprint', 'spinner', 'sessions', 'tokens', 'monkey', 'laptop', 'page'])('keeps the harmless parameter %s', (name) => {
+    expect(redactUrlQuery(`/p?${name}=kept`)).toBe(`/p?${name}=kept`)
+  })
+
+  it('redacts semicolon separated, path and nested parameters', () => {
+    expect(redactUrlQuery('/p?a=1;token=SEKRET;rest;b=2')).toBe('/p?a=1;token=[redacted];b=2')
+    expect(redactUrlQuery('/shop;jsessionid=SEKRET/cart?x=1')).toBe('/shop;jsessionid=[redacted]/cart?x=1')
+    expect(redactUrlQuery(`/login?next=${encodeURIComponent('https://x/?token=SEKRET&a=1')}`)).toBe(`/login?next=${encodeURIComponent('https://x/?token=[redacted]&a=1')}`)
+    expect(redactUrlQuery('/login?next=%2Fhome%3Fpage%3D2')).toBe('/login?next=%2Fhome%3Fpage%3D2')
+  })
+
+  it('redacts parameters behind a quote, an encoded ampersand or a fragment route, and credentials in URLs', () => {
+    expect(redactHeaders({ referer: "https://i/t?token=ab'SEKRET" }).headers.referer).toBe('https://i/t?token=[redacted]')
+    expect(redactHeaders({ referer: 'https://user:SEK@RET@host/x' }).headers.referer).toBe('https://[redacted]@host/x')
+    expect(redactUrlQuery('/p?q=1%26token%3DSEKRET')).toBe(`/p?q=${encodeURIComponent('1&token=[redacted]')}`)
+    expect(redactUrlQuery('https://api/#/cb?code=SEKRET')).toBe('https://api/#/cb?code=[redacted]')
+    expect(redactTextWithUrls('fetch https://api/x?key=SEKRET failed')).toBe('fetch https://api/x?key=[redacted] failed')
+    expect(toSpanError(new Error('GET https://api/x?token=SEKRET failed')).message).not.toContain('SEKRET')
+  })
+
+  it.each(['x-auth-key', 'ocp-apim-subscription-key', 'x-functions-key', 'x-access-key', 'x-master-key', 'x-otp', 'x-user-pass'])('redacts the header %s', (name) => {
+    expect(redactHeaders({ [name]: 'SEKRET' }).headers[name]).toBe('[redacted]')
+  })
+
+  it('keeps headers that only look similar', () => {
+    const headers = { 'sec-websocket-key': 'a', 'idempotency-key': 'b', 'content-type': 'text/html; charset=utf-8' }
+    expect(redactHeaders(headers).headers).toEqual(headers)
   })
 })

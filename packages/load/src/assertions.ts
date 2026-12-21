@@ -43,8 +43,9 @@ export function evaluateAssertions(result: LoadRunResult, assertions: LoadAssert
     outcomes.push(...targetOutcomes(label, target, targetAssertions))
   }
   const droppedRequests = result.droppedRequests ?? 0
-  if (outcomes.length > 0 && droppedRequests > 0) {
-    outcomes.push({ name: 'droppedRequests', limit: 0, actual: droppedRequests, passed: false })
+  const droppedLimit = assertions.droppedRequestsMax ?? 0
+  if (assertions.droppedRequestsMax !== undefined || (outcomes.length > 0 && droppedRequests > 0)) {
+    outcomes.push({ name: 'droppedRequests', limit: droppedLimit, actual: droppedRequests, passed: droppedRequests <= droppedLimit })
   }
   return outcomes
 }

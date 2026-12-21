@@ -218,6 +218,19 @@ describe('password authenticator', () => {
     expect(vi.mocked(argon2.verify)).not.toHaveBeenCalled()
   })
 
+  it('gives up on a login body that never arrives and frees its place', async () => {
+    const baseUrl = await serveAuthenticator(await passwordAuthenticator({ loginThrottle: { maxFailures: 1, bodyTimeoutMs: 100 } }))
+    const stalledBody = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode('{')) })
+    const stalled = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: stalledBody,
+      duplex: 'half'
+    } as RequestInit)
+    expect(stalled.status).toBe(408)
+    expect((await login(baseUrl, { username: 'bob', password: 'correct horse' })).status).toBe(200)
+  })
+
   it('answers 413 for an oversized chunked body without content-length', async () => {
     const baseUrl = await serveAuthenticator(await passwordAuthenticator())
     const oversizedChunk = new TextEncoder().encode(JSON.stringify({ username: 'bob', password: 'y'.repeat(4096) }))
@@ -425,14 +438,28 @@ describe('password authenticator', () => {
     expect(await authenticator.authenticate(request({ cookie: otherCookie }))).not.toBeNull()
   })
 
+  it('does not revive a logged out session after a restart without shared state', async () => {
+    const baseUrl = await serveAuthenticator(await passwordAuthenticator())
+    const cookie = await sessionCookieFor(baseUrl)
+    await fetch(`${baseUrl}/auth/logout`, { method: 'POST', headers: { cookie } })
+    vi.useFakeTimers({ now: Date.now() + 2000, toFake: ['Date'] })
+    try {
+      const restarted = await passwordAuthenticator()
+      expect(await restarted.authenticate(request({ cookie }))).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ends the sessions of a removed user and of a changed password', async () => {
-    const cookie = await sessionCookieFor(await serveAuthenticator(await passwordAuthenticator()))
-    const afterRemoval = await createDashboardAuthenticator({ mode: 'password', sessionSecret, users: [] })
+    const sharedState = createInProcessSharedState()
+    const cookie = await sessionCookieFor(await serveAuthenticator(await passwordAuthenticator({ sharedState })))
+    const afterRemoval = await createDashboardAuthenticator({ mode: 'password', sessionSecret, users: [] }, { sharedState })
     expect(await afterRemoval.authenticate(request({ cookie }))).toBeNull()
     const newHash = await argon2.hash('another password')
-    const afterChange = await createDashboardAuthenticator({ mode: 'password', sessionSecret, users: [{ username: 'bob', passwordHash: newHash }] })
+    const afterChange = await createDashboardAuthenticator({ mode: 'password', sessionSecret, users: [{ username: 'bob', passwordHash: newHash }] }, { sharedState })
     expect(await afterChange.authenticate(request({ cookie }))).toBeNull()
-    expect(await (await passwordAuthenticator()).authenticate(request({ cookie }))).not.toBeNull()
+    expect(await (await passwordAuthenticator({ sharedState })).authenticate(request({ cookie }))).not.toBeNull()
   })
 
   it('clears the session cookie on logout', async () => {

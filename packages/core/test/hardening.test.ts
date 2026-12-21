@@ -1,5 +1,7 @@
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { boundChildSpan, boundRequestSpan } from '../src/bounds'
+import { boundChildSpan, boundRequestSpan, boundText } from '../src/bounds'
 import { buildCapturedUrl } from '../src/capture'
 import { PROTOCOL_VERSION, URL_MAX_LENGTH, VALIDATION_ISSUE_LIMIT } from '../src/constants'
 import { decodeWireMessage } from '../src/protocol'
@@ -110,5 +112,25 @@ describe('span bounds', () => {
   it('keeps ordinary spans unchanged', () => {
     expect(boundRequestSpan(validRequestSpan)).toEqual(validRequestSpan)
     expect(boundChildSpan(validDbChildSpan)).toEqual(validDbChildSpan)
+  })
+})
+
+describe('boundText', () => {
+  it('never leaves half of a surrogate pair at the end', () => {
+    const bounded = boundText(`${'a'.repeat(9)}\u{20000}tail`, 10)
+    expect(bounded).toBe('a'.repeat(9))
+    expect(boundText(`${'a'.repeat(8)}\u{20000}tail`, 10)).toBe(`${'a'.repeat(8)}\u{20000}`)
+  })
+
+  it('does not keep the oversized original in memory', () => {
+    const megabyte = 1024 * 1024
+    setFlagsFromString('--expose-gc')
+    const collectGarbage = runInNewContext('gc') as () => void
+    collectGarbage()
+    const before = process.memoryUsage().heapUsed
+    const kept = Array.from({ length: 60 }, (unused, index) => boundText(JSON.parse(`"${index}${'M'.repeat(4 * megabyte)}"`) as string, 256))
+    expect(kept).toHaveLength(60)
+    collectGarbage()
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(20 * megabyte)
   })
 })

@@ -1,4 +1,4 @@
-import { buildActualPath, buildCapturedUrl, normalizeSpanId, normalizeTraceId, type ChildSpan, type RequestSpan, type Runtime } from '@apiscope/core'
+import { buildActualPath, buildCapturedUrl, normalizeSpanId, normalizeTraceId, redactTextWithUrls, type ChildSpan, type RequestSpan, type Runtime } from '@apiscope/core'
 import { ExportRequestTally, MAX_ATTRIBUTES_PER_LIST, OtlpValidationError } from './limits'
 
 export interface OtlpAnyValue {
@@ -404,7 +404,7 @@ export function exportRequestToSpans(request: OtlpExportTraceServiceRequest, add
           const loadRunId = findString(otlpSpan.attributes, 'apiscope.load_run_id')
           if (loadRunId !== undefined) requestSpan.loadRunId = loadRunId
           if (otlpSpan.status?.code === 2) {
-            requestSpan.error = { message: otlpSpan.status.message ?? 'error' }
+            requestSpan.error = { message: redactTextWithUrls(otlpSpan.status.message ?? 'error', additionalRedactedQueryParams) }
           }
           spans.push(requestSpan)
         } else {

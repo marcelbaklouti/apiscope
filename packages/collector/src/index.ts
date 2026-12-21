@@ -31,6 +31,7 @@ import { SqliteSpanStore } from './store'
 import type { SpanStore } from './store-interface'
 import { attachWebSockets } from './websocket'
 import { createRequestGuard, isLoopbackBindHost } from './request-guard'
+import { QueueFullError, createConcurrencyGate } from './concurrency-gate'
 import { DEFAULT_MAX_BODY_BYTES, createHttpServer, decodePathSegment, readBody, sendJson, type CollectorOptions, type DynamicHandler, type RouteHandler } from './server'
 
 export type { CollectorOptions }
@@ -74,6 +75,7 @@ const N_PLUS_ONE_RECENT_SPAN_WINDOW = 200
 const DEPENDENCY_GRAPH_RECENT_SPAN_WINDOW = 200
 const SCENARIO_RECENT_SPAN_LIMIT = 1000
 const INSIGHTS_CACHE_MAX_AGE_MS = 30_000
+const MAX_QUEUED_LARGE_READS = 32
 const HTTP_SHUTDOWN_GRACE_MS = 3000
 const SCENARIO_DEFAULT_WINDOW_MS = 5 * 60 * 1000
 const LOAD_RUN_BODY_LIMIT_BYTES = 1024 * 1024
@@ -229,6 +231,18 @@ export function createCollector(options: CollectorOptions): Collector {
     if (event.type === 'spans' || event.type === 'spans-cleared' || event.type === 'registry') spanDataVersion += 1
   })
   const routes = new Map<string, RouteHandler>()
+  const largeReads = createConcurrencyGate({ maxConcurrent: 1, maxQueued: MAX_QUEUED_LARGE_READS })
+  const setLargeReadRoute = (route: string, handler: RouteHandler): void => {
+    routes.set(route, async (request, response, url) => {
+      try {
+        await largeReads.run(async () => handler(request, response, url))
+      } catch (error) {
+        if (!(error instanceof QueueFullError)) throw error
+        response.setHeader('retry-after', '1')
+        sendJson(response, 503, { error: 'the collector is busy with other reads; try again' })
+      }
+    })
+  }
   routes.set('GET /health', (request, response) => sendJson(response, 200, { status: 'ok' }))
   routes.set('GET /metrics', async (request, response) => {
     if (!(await authorizeMetrics(request))) {
@@ -247,7 +261,7 @@ export function createCollector(options: CollectorOptions): Collector {
     routes.set(route, handler)
   }
   routes.set('POST /ingest', handleIngest(processor, ingestAuth))
-  routes.set('GET /api/spans', async (request, response, url) => {
+  setLargeReadRoute('GET /api/spans', async (request, response, url) => {
     const requested = Number(url.searchParams.get('limit') ?? '100')
     const limit = Number.isFinite(requested) ? Math.min(Math.max(1, Math.floor(requested)), 1000) : 100
     const parsed = parseSpanFilter(url.searchParams)
@@ -257,7 +271,7 @@ export function createCollector(options: CollectorOptions): Collector {
     }
     sendJson(response, 200, await store.searchSpans(parsed.filter, limit))
   })
-  routes.set('GET /api/spans.har', async (request, response, url) => {
+  setLargeReadRoute('GET /api/spans.har', async (request, response, url) => {
     const requested = Number(url.searchParams.get('limit') ?? '1000')
     const limit = Number.isFinite(requested) ? Math.min(Math.max(1, Math.floor(requested)), 5000) : 1000
     const parsed = parseSpanFilter(url.searchParams)
@@ -284,7 +298,7 @@ export function createCollector(options: CollectorOptions): Collector {
     response.writeHead(204)
     response.end()
   })
-  routes.set('GET /api/routes', async (request, response) => {
+  setLargeReadRoute('GET /api/routes', async (request, response) => {
     const registryEntries = await store.listRoutes()
     const nPlusOneRequestsByRoute = await countNPlusOneRequestsByRoute(store)
     const withIndicator = registryEntries.map((entry) => ({
@@ -295,7 +309,7 @@ export function createCollector(options: CollectorOptions): Collector {
   })
   routes.set('GET /api/apps', (request, response) => sendJson(response, 200, appRegistry.list()))
   routes.set('GET /api/route-stats', async (request, response) => sendJson(response, 200, await store.routeStats()))
-  routes.set('GET /api/insights', async (request, response) => {
+  setLargeReadRoute('GET /api/insights', async (request, response) => {
     const now = Date.now()
     if (cachedInsights !== null && cachedInsights.version === spanDataVersion && now - cachedInsights.computedAt < INSIGHTS_CACHE_MAX_AGE_MS) {
       sendJson(response, 200, cachedInsights.payload)
@@ -324,7 +338,7 @@ export function createCollector(options: CollectorOptions): Collector {
       })
     }
   })
-  routes.set('GET /api/scenario', async (request, response, url) => {
+  setLargeReadRoute('GET /api/scenario', async (request, response, url) => {
     const requestedWindowMs = Number(url.searchParams.get('windowMs') ?? String(SCENARIO_DEFAULT_WINDOW_MS))
     const windowMs = Number.isFinite(requestedWindowMs) && requestedWindowMs > 0 ? requestedWindowMs : SCENARIO_DEFAULT_WINDOW_MS
     const baseUrl = url.searchParams.get('baseUrl') ?? 'http://127.0.0.1:3000'
@@ -335,7 +349,7 @@ export function createCollector(options: CollectorOptions): Collector {
     const spansInWindow = recentSpans.filter((span) => span.timing.start >= cutoff)
     sendJson(response, 200, generateScenario({ spans: spansInWindow, baseUrl, shape }))
   })
-  routes.set('GET /api/dependencies', async (request, response) => {
+  setLargeReadRoute('GET /api/dependencies', async (request, response) => {
     const spansWithChildren = await loadRecentSpansWithChildren(store, DEPENDENCY_GRAPH_RECENT_SPAN_WINDOW)
     sendJson(response, 200, buildDependencyGraph(spansWithChildren))
   })

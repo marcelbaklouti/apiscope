@@ -64,7 +64,7 @@ Adapters then connect to `wss://apiscope.example.com`. `ingress.allowInsecure: t
 
 `ingress.annotations` defaults to `nginx.ingress.kubernetes.io/ssl-redirect: "true"`. Other controllers need their own redirect annotation.
 
-`trustedProxies` lists the addresses of the ingress controller pods. Without it, the login limit counts every visitor as the same client.
+`trustedProxies` lists the addresses or ranges of the ingress controller pods and is required with the Ingress. Without it, the login limit would count every visitor as the same client, and one of them could lock everyone out.
 
 If something other than this Ingress terminates TLS in front of the collector, such as a gateway or a service mesh, set `tlsTerminatedUpstream: true`.
 

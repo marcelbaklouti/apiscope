@@ -3,7 +3,7 @@ import { createServer as createNetServer } from 'node:net'
 import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { findingsAtOrAbove, runCi, scenarioForStorage } from '../src/ci'
 import type { ApiscopeConfig } from '../src/config'
 
@@ -110,6 +110,31 @@ describe('runCi', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
     const run = await runCi({ config: {}, cwd })
     expect(run.exitCode).toBe(2)
+  })
+
+  it('deletes its database and exits with 143 when it is terminated during a run', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    const databases = () => (existsSync(join(cwd, '.apiscope')) ? readdirSync(join(cwd, '.apiscope')).filter((name) => name.startsWith('ci-')) : [])
+    try {
+      const run = runCi({ config: configFor(baseUrl, {}), cwd }).catch(() => undefined)
+      await vi.waitFor(() => expect(databases()).not.toEqual([]))
+      process.emit('SIGTERM', 'SIGTERM')
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(143), { timeout: 5000 })
+      expect(databases()).toEqual([])
+      await run
+    } finally {
+      exit.mockRestore()
+    }
+  })
+
+  it('says when the configured baseline does not exist', async () => {
+    const baseUrl = await startTarget(5)
+    const cwd = mkdtempSync(join(tmpdir(), 'apiscope-ci-'))
+    const run = await runCi({ config: configFor(baseUrl, { baselinePath: 'apiscope-baseline.json' }), cwd })
+    expect(run.exitCode).toBe(0)
+    expect(run.reportText).toContain('no baseline found at')
   })
 
   it('writes a baseline and then detects regressions against it', async () => {

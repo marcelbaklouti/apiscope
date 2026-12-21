@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadConfig } from '../src/config'
-import { prepareDataDirectory } from '../src/data-dir'
+import { prepareDataDirectory, removeAbandonedRunDatabases } from '../src/data-dir'
 import { generateScenarioCommand, scenarioConfigModule } from '../src/generate-scenario'
 
 function writeConfig(content: string): string {
@@ -31,7 +31,22 @@ describe('local data directory', () => {
     const dataDirectory = join(projectDirectory, '.apiscope')
     prepareDataDirectory(dataDirectory)
     expect(statSync(dataDirectory).mode & 0o777).toBe(0o700)
-    expect(readFileSync(join(dataDirectory, '.gitignore'), 'utf8')).toBe('*\n')
+    expect(readFileSync(join(dataDirectory, '.gitignore'), 'utf8')).toBe('*\n!baseline.json\n')
+  })
+})
+
+describe('abandoned ci databases', () => {
+  it('removes run databases older than a day and nothing else', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'apiscope-abandoned-'))
+    const identifier = '0b0e7c1e-6a55-4d8e-9d59-3b6b0a7c1f11'
+    const names = [`ci-12-${identifier}.db`, `ci-12-${identifier}.db-wal`, `ci-13-${identifier}.db`, 'dev.db', 'baseline.json']
+    const twoDaysAgo = Date.now() / 1000 - 2 * 24 * 60 * 60
+    for (const name of names) {
+      writeFileSync(join(directory, name), 'content')
+      if (!name.startsWith('ci-13')) utimesSync(join(directory, name), twoDaysAgo, twoDaysAgo)
+    }
+    removeAbandonedRunDatabases(directory)
+    expect(readdirSync(directory).sort()).toEqual(['baseline.json', `ci-13-${identifier}.db`, 'dev.db'])
   })
 })
 

@@ -11,24 +11,24 @@ Where the two describe the same area, the second audit has the current behaviour
 
 ## Second audit, December 21
 
-Date: 2026-12-21. Scope: the whole repository at version 0.2.1. Method: several independent reviewers per component, then a separate check of every finding against the code. 17 of the 140 planned review passes did not finish, so the coverage was broad but not complete. After fixing, every finding was checked again by a reviewer who had not written the fix.
+Date: 2026-12-21. Scope: the whole repository at version 0.2.1. Method: several independent reviewers per component, then a separate check of every finding against the code. 17 of the 140 planned review passes did not finish, so the coverage was broad but not complete. After fixing, reviewers who had not written the fixes checked every finding again. One was still open and eleven were closed only in part; those gaps, and side effects of the fixes, were then closed with a regression test each or measured again.
 
 Most findings need a valid ingest token or a dashboard login, so they matter for shared collectors. Those that also affect local use are N1, N3, N19, N32, N35, N37, N40, N42 to N44 and N46 to N48.
 
 | ID | Severity | Finding | Fix |
 | --- | --- | --- | --- |
 | N1 | Medium | Outbound `fetch` URLs ignored `additionalRedactedQueryParams` | The adapter runtime redacts every captured URL with the configured list |
-| N2 | Medium | The tail sampler kept one window per path forever | Windows are keyed by app, method and route pattern, with a limit per app and in total; the least recently used ones go first |
-| N3 | Medium | Secrets in `Referer` and `Location` URLs were stored | Parameters inside header values that hold a URL are redacted |
+| N2 | Medium | The tail sampler kept one window per path forever | Windows are keyed by app, method and route pattern, with a limit per app and in total; the least recently used ones go first. Paths without a route have their own, smaller memory. Truncated text no longer keeps the full original in memory |
+| N3 | Medium | Secrets in `Referer` and `Location` URLs were stored | Parameters and credentials in URLs inside header values are redacted, also in nested and encoded URLs |
 | N4 | Medium | A malformed WebSocket frame crashed the collector | Every socket has an error listener; only the offending connection closes |
 | N5 | Medium | Parallel logins got around the attempt limit | An attempt is counted before the password is checked; at most two checks run at once |
 | N6 | Medium | Child spans did not count towards retention | Children are removed with their parent, limited to 2,000 per parent, and SQLite has a byte limit |
 | N7 | Medium | Four advisor rules regrouped child spans quadratically | One shared index per analysis |
 | N8 | Medium | Flamegraph validation built the full path for every issue | Issues are capped and paths are built only for the issues that are reported |
 | N9 | Medium | Live sockets kept streaming after logout or expiry | The socket closes at expiry and logout and is re-checked every 30 seconds |
-| N10 | Medium | Behind a proxy, one attacker locked out everyone | `production.trustedProxies` gives the real client address |
+| N10 | Medium | Behind a proxy, one attacker locked out everyone | `production.trustedProxies` gives the real client address; the Helm chart requires it with an ingress. A login body must arrive within 5 seconds |
 | N11 | Medium | Same race as 5 between check and record | Same fix |
-| N12 | Medium | OpenTelemetry URLs were stored without redaction or length limit | The mapping redacts and caps every URL and path attribute |
+| N12 | Medium | OpenTelemetry URLs were stored without redaction or length limit | The mapping redacts and caps every URL and path attribute, and URLs in status messages |
 | N13 | Medium | Unbounded issue lists crashed the frame handler | Issues are capped and the handler catches errors |
 | N14 | Medium | A connection reset during login check crashed the collector | The error listener is attached before the check; the check has a 10 second limit |
 | N15 | Medium | OTLP gRPC decoded requests before checking the token | The token is checked before any message is accepted; message, stream and session limits are set |
@@ -43,10 +43,10 @@ Most findings need a valid ingest token or a dashboard login, so they matter for
 | N24 | Medium | Helm used Valkey without password or encryption | Password and TLS are required unless `valkey.allowInsecure` is set; events are validated and can be signed; a network policy is available |
 | N25 | Medium | CPU profiles could be stacked without limit | One profile per app at a time, at most 60 seconds |
 | N26 | Medium | Route statistics were unbounded and mixed apps | Grouped by app, 1,000 routes per app, 10,000 in total |
-| N27 | Medium | Received text had no length limits | Every field has a limit, applied at validation and again before storage |
+| N27 | Medium | Received text had no length limits | Every field has a limit, applied at validation and again before storage. Large reads are limited to 16 MiB and run one at a time |
 | N28 | Medium | Validation errors were echoed in full | At most 50 issues, short text |
 | N29 | Medium | The open load model queued without limit | 1,024 requests in flight per worker, grace period, watchdog |
-| N30 | Low | Sessions could not be revoked | Server-side revocation; sessions are tied to the current credential |
+| N30 | Low | Sessions could not be revoked | Server-side revocation; sessions are tied to the current credential. Without Valkey, a restart ends all sessions |
 | N31 | Low | A tiny request rate kept a load run alive for days | Rates that cannot send a request are refused; every run has a hard deadline |
 | N32 | Low | Query redaction knew ten exact names | Names are matched by pattern |
 | N33 | Low | Stored profiles had no byte limit | 64 MiB budget |
@@ -56,8 +56,8 @@ Most findings need a valid ingest token or a dashboard login, so they matter for
 | N37 | Low | `generate-scenario` trusted any local answer | The scenario is rebuilt from an allowlist; unknown fields stop the command |
 | N38 | Low | One odd path broke the whole HAR export | Such entries are skipped and counted |
 | N39 | Low | A successful login reset the limit for other accounts | Only that user's own failures are cleared |
-| N40 | Low | `apiscope ci` left captured traffic behind | Private directory with `.gitignore`; the database is deleted after the run |
-| N41 | Low | An app could overwrite another app's data by reusing ids | Writes are bound to the owning app |
+| N40 | Low | `apiscope ci` left captured traffic behind | Private directory with `.gitignore`; the database is deleted after the run, also when the run is cancelled |
+| N41 | Low | An app could overwrite another app's data by reusing ids | Writes are bound to the owning app; refused requests are not shown live or exported |
 | N42 | Low | The SQLite file was readable by other users | Files are created with mode `0600` |
 | N43 | Low | The config was compiled through a shared temp directory | The disk cache is off |
 | N44 | Low | HAR import kept secrets in query strings | Redacted on import |
@@ -65,7 +65,7 @@ Most findings need a valid ingest token or a dashboard login, so they matter for
 | N46 | Low | A copied request could point to another host | Refused when the path leaves the App URL |
 | N47 | Low | cURL expanded `[1-9]` and `{a,b}` in copied URLs | `--globoff` is always set |
 | N48 | Low | Header redaction missed proxy token headers | Names are matched by pattern |
-| N49 | Low | Future start times pinned fake requests to the top | Clamped on arrival; stored future rows are ignored |
+| N49 | Low | Future start times pinned fake requests to the top | Corrected on arrival for the whole batch; stored future rows are ignored |
 | N50 | Low | HTTP/2 `:path` bypassed redaction | Pseudo headers are not stored |
 | N51 | Low | Helm put the Valkey URL in a ConfigMap | It is only in the Secret |
 | N52 | Low | Rotated credentials did not restart the pods | Checksums of Secret and ConfigMap are part of the pod template |

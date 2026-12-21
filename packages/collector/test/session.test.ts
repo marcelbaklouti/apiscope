@@ -58,6 +58,7 @@ describe('createSessionCodec', () => {
       mode: 'password',
       credentialVersion: 'v1',
       sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      issuedAt: expect.any(Number),
       expiresAt: expect.any(Number)
     })
     expect(await codec.verify(`${token}tampered`)).toBeNull()

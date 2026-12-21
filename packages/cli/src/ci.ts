@@ -13,7 +13,7 @@ import {
   type BaselineFile
 } from './baseline'
 import type { ApiscopeConfig } from './config'
-import { prepareDataDirectory } from './data-dir'
+import { prepareDataDirectory, removeAbandonedRunDatabases } from './data-dir'
 import { resolveStorage } from './storage'
 import {
   renderGithubAnnotations,
@@ -132,7 +132,10 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
   const store = await resolveStorage(storage)
   const dataDirectory = join(options.cwd, '.apiscope')
   const dbPath = join(dataDirectory, `ci-${process.pid}-${randomUUID()}.db`)
-  if (storage === undefined) prepareDataDirectory(dataDirectory)
+  if (storage === undefined) {
+    prepareDataDirectory(dataDirectory)
+    removeAbandonedRunDatabases(dataDirectory)
+  }
   const collector = createCollector({
     dbPath,
     port: ci.collectorPort ?? options.config.collector?.port ?? 4620,
@@ -152,6 +155,14 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
   log(`APISCOPE_COLLECTOR_URL=${collectorUrl}`)
   let webServer: StartedWebServer | null = null
   const warnings: string[] = []
+  const stopOnSignal = (signal: NodeJS.Signals): void => {
+    void Promise.allSettled([webServer?.stop(), collector.close()]).then(() => {
+      if (storage === undefined) deleteRunDatabase(dbPath)
+      process.exit(signal === 'SIGINT' ? 130 : 143)
+    })
+  }
+  process.once('SIGINT', stopOnSignal)
+  process.once('SIGTERM', stopOnSignal)
   try {
     if (ci.webServer !== undefined) {
       const alreadyRunning = await waitForReadiness(ci.readiness.url, 1, readinessIntervalMs)
@@ -216,6 +227,9 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
     }
 
     const baseline: BaselineFile | null = baselinePath === null ? null : readBaseline(baselinePath)
+    if (baselinePath !== null && baseline === null) {
+      warnings.push(`no baseline found at ${baselinePath}, so results were not compared; create it with apiscope ci --update-baseline and commit the file`)
+    }
     for (const scenario of scenarios) {
       const entry = ci.scenarios.find((candidate) => candidate.scenario.name === scenario.name)
       scenario.assertionOutcomes = evaluateAssertions(scenario.result, entry?.assertions ?? {})
@@ -248,6 +262,8 @@ export async function runCi(options: CiOptions): Promise<CiRun> {
     log(message)
     return { exitCode: 2, reportText: message }
   } finally {
+    process.off('SIGINT', stopOnSignal)
+    process.off('SIGTERM', stopOnSignal)
     await webServer?.stop()
     try {
       await collector.close()

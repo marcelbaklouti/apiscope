@@ -3,6 +3,7 @@ import {
   boundChildSpan,
   boundRequestSpan,
   boundRouteEntry,
+  boundText,
   SHORT_TEXT_MAX_LENGTH,
   type CapturedPayload,
   type ChildSpan,
@@ -10,7 +11,7 @@ import {
   type RequestSpan,
   type RouteRegistryEntry
 } from '@apiscope/core'
-import { FUTURE_START_TOLERANCE_MS } from './store-limits'
+import { CLOCK_SKEW_TOLERANCE_MS, MAX_CLOCK_SKEW_MS } from './store-limits'
 
 const PAYLOAD_HEADERS_MAX_LENGTH = 64 * 1024
 const ECHOED_VERSION_MAX_LENGTH = 64
@@ -34,20 +35,31 @@ function boundHeaderTotal(payload: CapturedPayload): CapturedPayload {
   return { ...payload, headers, truncated: true }
 }
 
-function clampedStart<Span extends RequestSpan | ChildSpan>(span: Span, now: number): Span {
-  if (span.timing.start <= now + FUTURE_START_TOLERANCE_MS) return span
-  return { ...span, timing: { ...span.timing, start: now } }
+export function clockSkewOf(spans: RequestSpan[], childSpans: ChildSpan[], now: number): number {
+  let latestStart = now
+  for (const entries of [spans, childSpans]) {
+    for (const { timing } of entries) {
+      if (timing.start > latestStart && timing.start <= now + MAX_CLOCK_SKEW_MS) latestStart = timing.start
+    }
+  }
+  const skew = latestStart - now
+  return skew > CLOCK_SKEW_TOLERANCE_MS ? skew : 0
 }
 
-export function boundSpanForIngest(span: RequestSpan, now: number): RequestSpan {
-  const bounded = clampedStart(boundRequestSpan(span), now)
+function correctedStart<Span extends RequestSpan | ChildSpan>(span: Span, now: number, clockSkew: number): Span {
+  const start = span.timing.start > now + MAX_CLOCK_SKEW_MS ? now : span.timing.start - clockSkew
+  return start === span.timing.start ? span : { ...span, timing: { ...span.timing, start } }
+}
+
+export function boundSpanForIngest(span: RequestSpan, now: number, clockSkew: number): RequestSpan {
+  const bounded = correctedStart(boundRequestSpan(span), now, clockSkew)
   if (bounded.request !== undefined) bounded.request = boundHeaderTotal(bounded.request)
   if (bounded.response !== undefined) bounded.response = boundHeaderTotal(bounded.response)
   return bounded
 }
 
-export function boundChildSpanForIngest(childSpan: ChildSpan, now: number): ChildSpan {
-  return clampedStart(boundChildSpan(childSpan), now)
+export function boundChildSpanForIngest(childSpan: ChildSpan, now: number, clockSkew: number): ChildSpan {
+  return correctedStart(boundChildSpan(childSpan), now, clockSkew)
 }
 
 export function withoutInvalidEntries<Entry>(entries: Entry[], validate: (entry: unknown) => unknown[]): Entry[] {
@@ -70,11 +82,11 @@ export function boundRoutes(routes: RouteRegistryEntry[]): RouteRegistryEntry[] 
 }
 
 export function boundAppName(appName: string): string {
-  return appName.slice(0, APP_NAME_MAX_LENGTH)
+  return boundText(appName, APP_NAME_MAX_LENGTH)
 }
 
 export function boundLabel(label: string): string {
-  return label.slice(0, SHORT_TEXT_MAX_LENGTH)
+  return boundText(label, SHORT_TEXT_MAX_LENGTH)
 }
 
 export function boundDecodeError(error: DecodeError): DecodeError {

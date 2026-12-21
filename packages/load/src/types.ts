@@ -129,6 +129,7 @@ export interface LoadAssertions {
   p99MaxMs?: number
   errorRateMax?: number
   achievedRpsMin?: number
+  droppedRequestsMax?: number
   targets?: Record<string, TargetAssertions>
 }
 

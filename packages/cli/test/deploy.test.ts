@@ -76,6 +76,8 @@ interface ChartValues {
   [name: string]: unknown
 }
 
+const trustedProxies = ['10.42.0.0/16']
+
 const validValues: ChartValues = {
   image: { repository: 'registry.test/apiscope-collector' },
   valkey: { url: 'valkeys://:valkey-password@valkey:6379' },
@@ -106,11 +108,15 @@ describe.skipIf(!helmAvailable)('helm chart', () => {
 
   it('refuses an ingress without TLS unless it is explicitly allowed', () => {
     expect(() => renderChart({ ingress: { enabled: true } })).toThrow(/ingress\.tls\.enabled=true/)
-    expect(renderChart({ ingress: { enabled: true, allowInsecure: true } })).toContain('kind: Ingress')
-    const secured = manifest(renderChart({ ingress: { enabled: true, tls: { enabled: true } } }), 'ingress.yaml')
+    expect(renderChart({ trustedProxies, ingress: { enabled: true, allowInsecure: true } })).toContain('kind: Ingress')
+    const secured = manifest(renderChart({ trustedProxies, ingress: { enabled: true, tls: { enabled: true } } }), 'ingress.yaml')
     expect(secured).toContain('secretName: apiscope-tls')
     expect(secured).toMatch(/nginx\.ingress\.kubernetes\.io\/ssl-redirect: ["']true["']/)
     expect(renderChart()).not.toContain('kind: Ingress')
+  })
+
+  it('asks for the proxy addresses behind an ingress, so visitors do not share one login limit', () => {
+    expect(() => renderChart({ ingress: { enabled: true, tls: { enabled: true } } })).toThrow(/trustedProxies is required/)
   })
 
   it('requires Valkey credentials and TLS unless it is explicitly allowed', () => {

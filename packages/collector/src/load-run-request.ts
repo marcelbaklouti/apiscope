@@ -30,7 +30,7 @@ const scenarioKeys = new Set(['name', 'baseUrl', 'targets', 'model', 'warmupMs',
 const targetKeys = new Set(['method', 'path', 'headers', 'body', 'weight', 'label', 'expectStatus'])
 const statusClasses = new Set(['1xx', '2xx', '3xx', '4xx', '5xx'])
 const MAX_EXPECTED_STATUSES = 50
-const numericAssertionKeys = new Set(['p50MaxMs', 'p95MaxMs', 'p99MaxMs', 'errorRateMax', 'achievedRpsMin'])
+const numericAssertionKeys = new Set(['p50MaxMs', 'p95MaxMs', 'p99MaxMs', 'errorRateMax', 'achievedRpsMin', 'droppedRequestsMax'])
 const assertionKeys = new Set([...numericAssertionKeys, 'targets'])
 const targetAssertionKeys = new Set(['p50MaxMs', 'p95MaxMs', 'p99MaxMs', 'errorRateMax'])
 

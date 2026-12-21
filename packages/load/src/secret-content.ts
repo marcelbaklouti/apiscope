@@ -1,7 +1,7 @@
-import { isSensitiveParameterName, redactUrlQuery } from '@apiscope/core'
+import { REDACTED_VALUE, isSensitiveParameterName, redactUrlQuery } from '@apiscope/core'
 
 const secretLookingNamePattern =
-  /pass(word|wd|phrase)?|secret|token|api[-_]?key|auth|credential|private[-_]?key|session|cookie|otp|pin$|ssn|card[-_]?number|cvv|iban/i
+  /pass(word|wd|phrase)?|secret|token|api[-_]?key|auth|credential|private[-_]?key|session|cookie|otp|ssn|card[-_]?number|cvv|iban/i
 const secretLookingValuePattern = /\beyJ[\w-]{8}|\bbearer\s+\S|-----BEGIN [A-Z ]*PRIVATE KEY/i
 const wordPattern = /[\w.\-[\]]+/g
 const assignmentAfterWord = /^\\?["']?\s*[:=>]/
@@ -25,7 +25,7 @@ function textContainsSecret(rawText: string, words: 'any-word' | 'field-names-on
   if (secretLookingNamePattern.test(text) || secretLookingValuePattern.test(text)) return true
   for (const match of text.matchAll(wordPattern)) {
     const word = match[0]
-    if (!isSensitiveParameterName(word)) continue
+    if (!isSecretName(word)) continue
     if (words === 'any-word' || isInNamePosition(text, match.index, match.index + word.length)) return true
   }
   return false
@@ -73,9 +73,26 @@ export function bodyContainsSecret(body: string): boolean {
   return textContainsSecret(text, 'any-word')
 }
 
+function redactSecretValue(rawValue: string): string {
+  return secretLookingValuePattern.test(decodePercentEscapes(rawValue)) ? REDACTED_VALUE : rawValue
+}
+
 export function redactSecretQueryValues(path: string): string {
   const queryIndex = path.indexOf('?')
-  if (queryIndex === -1) return redactUrlQuery(path)
-  const secretNames = [...new URLSearchParams(path.slice(queryIndex + 1)).keys()].filter((name) => secretLookingNamePattern.test(name))
-  return redactUrlQuery(path, secretNames)
+  const query = queryIndex === -1 ? null : path.slice(queryIndex + 1)
+  const secretNames = query === null ? [] : [...new URLSearchParams(query).keys()].filter((name) => secretLookingNamePattern.test(name))
+  const redacted = redactUrlQuery(path, secretNames)
+  const redactedQueryIndex = redacted.indexOf('?')
+  const pathname = redactedQueryIndex === -1 ? redacted : redacted.slice(0, redactedQueryIndex)
+  const safePathname = pathname.split('/').map(redactSecretValue).join('/')
+  if (redactedQueryIndex === -1) return safePathname
+  const safeQuery = redacted
+    .slice(redactedQueryIndex + 1)
+    .split('&')
+    .map((parameter) => {
+      const separatorIndex = parameter.indexOf('=')
+      return separatorIndex === -1 ? redactSecretValue(parameter) : `${parameter.slice(0, separatorIndex)}=${redactSecretValue(parameter.slice(separatorIndex + 1))}`
+    })
+    .join('&')
+  return `${safePathname}?${safeQuery}`
 }

@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3'
 import type { ChildSpan, RequestSpan, RouteRegistryEntry } from '@apiscope/core'
 import { spansGroupedByApp, type OwnedSpan } from './owned-span'
-import type { RouteStats, SpanFilter, SpanStore, StatusClass, StoredLoadRun, StoredLoadRunSummary } from './store-interface'
+import type { InsertOutcome, RouteStats, SpanFilter, SpanStore, StatusClass, StoredLoadRun, StoredLoadRunSummary } from './store-interface'
 import { openDatabase, restrictDatabaseFiles } from './sqlite-files'
 import { prepareSchema } from './sqlite-schema'
 import {
@@ -78,12 +78,16 @@ function withoutPayloads(row: SpanRow): SpanRow {
   return { ...row, request_json: null, response_json: null, error_json: errorJson }
 }
 
+function textBytes(text: string | null): number {
+  return text === null ? 0 : Buffer.byteLength(text, 'utf8')
+}
+
 function payloadBytes(row: SpanRow): number {
-  return (row.request_json?.length ?? 0) + (row.response_json?.length ?? 0) + (row.error_json?.length ?? 0)
+  return textBytes(row.request_json) + textBytes(row.response_json) + textBytes(row.error_json)
 }
 
 function childContentBytes(row: ChildSpanRow): number {
-  return (row.url?.length ?? 0) + (row.db_statement?.length ?? 0) + (row.error_json?.length ?? 0)
+  return textBytes(row.url) + textBytes(row.db_statement) + textBytes(row.error_json)
 }
 
 function rowToChildSpan(row: ChildSpanRow): ChildSpan {
@@ -333,14 +337,15 @@ export class SqliteSpanStore implements SpanStore {
 
   async init(): Promise<void> {}
 
-  async insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<void> {
+  async insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<InsertOutcome> {
     const statements = this.statements
+    const refusedSpanIds: string[] = []
     const transaction = this.db.transaction(() => {
       let insertedSpanCount = 0
       for (const span of batch.spans) {
         const values = spanValues(appName, span)
         if (statements.insertSpanIfAbsent.run(values).changes === 1) insertedSpanCount += 1
-        else statements.replaceSpan.run(values)
+        else if (statements.replaceSpan.run(values).changes === 0) refusedSpanIds.push(span.id)
       }
       this.insertChildSpans(appName, batch.childSpans)
       const storedSpanCount = this.storedSpanCount + insertedSpanCount
@@ -349,6 +354,7 @@ export class SqliteSpanStore implements SpanStore {
       return this.dropUntilWithinByteLimit(storedSpanCount - removedForRows)
     })
     this.storedSpanCount = transaction()
+    return { refusedSpanIds }
   }
 
   private insertChildSpans(appName: string, childSpans: ChildSpan[]): void {

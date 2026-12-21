@@ -96,3 +96,10 @@ describe('evaluateAssertions', () => {
     expect(evaluateAssertions(result({ droppedRequests: 0 }), { p95MaxMs: 100 })).toHaveLength(1)
   })
 })
+
+describe('droppedRequestsMax', () => {
+  it('tolerates the configured number of unsent requests and no more', () => {
+    expect(evaluateAssertions(result({ droppedRequests: 40 }), { droppedRequestsMax: 50 })).toEqual([{ name: 'droppedRequests', limit: 50, actual: 40, passed: true }])
+    expect(evaluateAssertions(result({ droppedRequests: 60 }), { droppedRequestsMax: 50 })).toEqual([{ name: 'droppedRequests', limit: 50, actual: 60, passed: false }])
+  })
+})

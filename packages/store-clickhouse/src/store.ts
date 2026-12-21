@@ -170,7 +170,7 @@ type TableName = 'spans' | 'child_spans'
 
 const MAX_CHILD_SPANS_PER_PARENT = 2000
 const MAX_CHILD_SPANS_PER_READ = 100_000
-const MAX_PAYLOAD_BYTES_PER_READ = 64 * 1024 * 1024
+const MAX_PAYLOAD_BYTES_PER_READ = 16 * 1024 * 1024
 const MAX_ROUTE_STATS_PER_APP = 1000
 const MAX_ROUTE_STATS = 10_000
 const MAX_RESULT_ROWS = 200_000
@@ -178,6 +178,8 @@ const MAX_REMEMBERED_OWNERS = 20_000
 const FUTURE_START_TOLERANCE_MS = 5 * 60 * 1000
 const DUPLICATE_KEY_ALLOWANCE = 4
 const DAY_MS = 24 * 60 * 60 * 1000
+const MAX_REMEMBERED_WRITERS = 200_000
+const MAX_START_AGE_WITHOUT_RETENTION_DAYS = 400
 
 function spanVersionKey(row: { id: string; app_name: string; received_at: number | string }): string {
   return `${row.received_at}\u0000${row.app_name}\u0000${row.id}`
@@ -205,7 +207,7 @@ function storedRowCount(rowCount: number | null): number | null {
 }
 
 function payloadBytes(row: SpanRow): number {
-  return (row.request_json?.length ?? 0) + (row.response_json?.length ?? 0) + (row.error_json?.length ?? 0)
+  return [row.request_json, row.response_json, row.error_json].reduce((total, text) => total + Buffer.byteLength(text ?? '', 'utf8'), 0)
 }
 
 const payloadBytesExpression = `length(ifNull(request_json, '')) + length(ifNull(response_json, '')) + length(ifNull(error_json, ''))`
@@ -218,6 +220,7 @@ export class ClickHouseSpanStore implements SpanStore {
   private readonly retentionDays: number | null
   private readonly maxPayloadBytesPerRead: number
   private readonly ownerBySpanId = new Map<string, string>()
+  private readonly writerBySpanId = new Map<string, string>()
   private readonly startTimePartitions = new Map<TableName, { retentionDays: number | null }>()
   private lastReceivedAt = 0
 
@@ -270,7 +273,7 @@ export class ClickHouseSpanStore implements SpanStore {
       return
     }
     const { retentionDays } = startTimePartition
-    const earliestRetained = retentionDays === null ? Number.NEGATIVE_INFINITY : Date.now() - (retentionDays + 1) * DAY_MS
+    const earliestRetained = Date.now() - ((retentionDays ?? MAX_START_AGE_WITHOUT_RETENTION_DAYS) + 1) * DAY_MS
     const retained = rows.filter((row) => row.start_time >= earliestRetained)
     if (retained.length === 0) return
     await this.client.insert({
@@ -298,11 +301,13 @@ export class ClickHouseSpanStore implements SpanStore {
     }
   }
 
-  async insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<void> {
+  async insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<{ refusedSpanIds: string[] }> {
     const receivedAt = this.nextReceivedAt()
+    const refusedSpanIds = this.refusedSpanIds(appName, batch.spans)
+    const refused = new Set(refusedSpanIds)
     await this.insertRows(
       'spans',
-      batch.spans.map((span) => ({
+      batch.spans.filter((span) => !refused.has(span.id)).map((span) => ({
         id: span.id,
         trace_id: span.traceId,
         parent_span_id: span.parentSpanId ?? null,
@@ -325,7 +330,7 @@ export class ClickHouseSpanStore implements SpanStore {
     )
     await this.insertRows(
       'child_spans',
-      batch.childSpans.map((child) => ({
+      batch.childSpans.filter((child) => !refused.has(child.parentSpanId)).map((child) => ({
         id: child.id,
         parent_span_id: child.parentSpanId,
         trace_id: child.traceId,
@@ -345,12 +350,30 @@ export class ClickHouseSpanStore implements SpanStore {
         app_name: appName
       }))
     )
+    return { refusedSpanIds }
+  }
+
+  private refusedSpanIds(appName: string, spans: RequestSpan[]): string[] {
+    const refusedSpanIds: string[] = []
+    for (const { id } of spans) {
+      const writer = this.writerBySpanId.get(id)
+      if (writer === undefined) this.writerBySpanId.set(id, appName)
+      else if (writer !== appName) refusedSpanIds.push(id)
+    }
+    let excess = this.writerBySpanId.size - MAX_REMEMBERED_WRITERS
+    for (const oldestSpanId of this.writerBySpanId.keys()) {
+      if (excess <= 0) break
+      this.writerBySpanId.delete(oldestSpanId)
+      excess -= 1
+    }
+    return refusedSpanIds
   }
 
   async replaceRoutes(appName: string, routes: RouteRegistryEntry[]): Promise<void> {
     await this.client.command({
       query: `ALTER TABLE ${this.database}.routes DELETE WHERE app_name = {appName:String}`,
-      query_params: { appName }
+      query_params: { appName },
+      clickhouse_settings: { mutations_sync: '1' }
     })
     if (routes.length > 0) {
       await this.client.insert({

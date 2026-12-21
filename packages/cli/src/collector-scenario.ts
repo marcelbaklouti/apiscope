@@ -1,3 +1,4 @@
+import { toCollectorScheme } from '@apiscope/core'
 import type { GeneratedScenario } from '@apiscope/load'
 import { z } from 'zod'
 import { formatIssuePath, type ApiscopeConfig } from './config'
@@ -111,7 +112,7 @@ export function rebuildGeneratedScenario(answer: unknown, baseUrl: string, sourc
 export function collectorHttpUrl(config: ApiscopeConfig): string {
   const fromEnvironment = process.env.APISCOPE_COLLECTOR_URL
   if (fromEnvironment !== undefined && fromEnvironment !== '') {
-    return fromEnvironment.replace(/^ws(s?):\/\//i, 'http$1://').replace(/\/+$/, '')
+    return toCollectorScheme(fromEnvironment, 'http').replace(/\/+$/, '').replace(/\/ws\/ingest$/, '')
   }
   const configuredHost = config.collector?.host ?? '127.0.0.1'
   const reachableHost = wildcardHosts.has(configuredHost) ? '127.0.0.1' : configuredHost

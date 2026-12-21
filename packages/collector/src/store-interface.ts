@@ -40,9 +40,13 @@ export interface SpanFilter {
   before?: number
 }
 
+export interface InsertOutcome {
+  refusedSpanIds: string[]
+}
+
 export interface SpanStore {
   readonly recoveredFromCorruption: boolean
-  insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<void>
+  insertBatch(appName: string, batch: { spans: RequestSpan[]; childSpans: ChildSpan[] }): Promise<InsertOutcome | void>
   replaceRoutes(appName: string, routes: RouteRegistryEntry[]): Promise<void>
   listRoutes(): Promise<Array<{ appName: string } & RouteRegistryEntry>>
   recentSpans(limit: number): Promise<RequestSpan[]>

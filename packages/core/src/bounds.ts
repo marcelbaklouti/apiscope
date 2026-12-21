@@ -12,8 +12,22 @@ import {
 } from './constants'
 import type { CapturedPayload, ChildSpan, RequestSpan, RouteRegistryEntry, SpanError } from './types'
 
-function boundText(text: string, maxLength: number): string {
-  return text.length <= maxLength ? text : text.slice(0, maxLength)
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function endsInsideSurrogatePair(text: string, end: number): boolean {
+  const lastCode = text.charCodeAt(end - 1)
+  return lastCode >= 0xd800 && lastCode <= 0xdbff
+}
+
+function copyDetachedFromSource(text: string): string {
+  return decoder.decode(encoder.encode(text))
+}
+
+export function boundText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text
+  const end = endsInsideSurrogatePair(text, maxLength) ? maxLength - 1 : maxLength
+  return copyDetachedFromSource(text.slice(0, end))
 }
 
 function boundNullableText(text: string | null, maxLength: number): string | null {

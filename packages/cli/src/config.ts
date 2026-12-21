@@ -46,6 +46,7 @@ const assertionsSchema = z.object({
   p99MaxMs: z.number().positive().optional(),
   errorRateMax: z.number().min(0).max(1).optional(),
   achievedRpsMin: z.number().positive().optional(),
+  droppedRequestsMax: z.number().int().nonnegative().optional(),
   targets: z
     .record(
       z.string().min(1),

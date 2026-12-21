@@ -6,6 +6,7 @@ import {
   boundLabel,
   boundRoutes,
   boundSpanForIngest,
+  clockSkewOf,
   uniqueById,
   withoutInvalidEntries
 } from './ingest-bounds'
@@ -95,8 +96,9 @@ export class IngestProcessor {
 
   private async ingestValidSpans(appName: string, spans: RequestSpan[], childSpans: ChildSpan[], upstreamDroppedCount: number): Promise<void> {
     const now = this.now()
-    const boundedSpans = uniqueById(spans.map((span) => boundSpanForIngest(span, now)))
-    const boundedChildSpans = uniqueById(childSpans.map((childSpan) => boundChildSpanForIngest(childSpan, now)))
+    const clockSkew = clockSkewOf(spans, childSpans, now)
+    const boundedSpans = uniqueById(spans.map((span) => boundSpanForIngest(span, now, clockSkew)))
+    const boundedChildSpans = uniqueById(childSpans.map((childSpan) => boundChildSpanForIngest(childSpan, now, clockSkew)))
     let droppedCount = upstreamDroppedCount
     const keptSpans: RequestSpan[] = []
     for (const span of boundedSpans) {
@@ -115,17 +117,22 @@ export class IngestProcessor {
     }
     this.keptSpans.trim(appName)
     const insertStart = process.hrtime.bigint()
-    await this.store.insertBatch(appName, { spans: keptSpans, childSpans: keptChildSpans })
+    const outcome = await this.store.insertBatch(appName, { spans: keptSpans, childSpans: keptChildSpans })
     const insertSeconds = Number(process.hrtime.bigint() - insertStart) / 1e9
-    if (this.exporter !== undefined && (keptSpans.length > 0 || keptChildSpans.length > 0)) {
-      void this.exporter.export(keptSpans, keptChildSpans)
+    const refusedSpanIds = new Set(outcome?.refusedSpanIds ?? [])
+    for (const spanId of refusedSpanIds) this.keptSpans.forget(appName, spanId)
+    const storedSpans = refusedSpanIds.size === 0 ? keptSpans : keptSpans.filter((span) => !refusedSpanIds.has(span.id))
+    const storedChildSpans = refusedSpanIds.size === 0 ? keptChildSpans : keptChildSpans.filter((childSpan) => !refusedSpanIds.has(childSpan.parentSpanId))
+    droppedCount += keptSpans.length - storedSpans.length + keptChildSpans.length - storedChildSpans.length
+    if (this.exporter !== undefined && (storedSpans.length > 0 || storedChildSpans.length > 0)) {
+      void this.exporter.export(storedSpans, storedChildSpans)
     }
     this.metrics.observeInsertSeconds(insertSeconds)
-    this.metrics.recordIngestedSpans(appName, keptSpans.length)
+    this.metrics.recordIngestedSpans(appName, storedSpans.length)
     this.metrics.recordDroppedSpans(appName, droppedCount)
-    for (const span of keptSpans) this.metrics.recordRequest(appName, span.statusCode)
-    if (keptSpans.length > 0 || keptChildSpans.length > 0) {
-      this.hub.publish({ type: 'spans', appName, spans: keptSpans, childSpans: keptChildSpans })
+    for (const span of storedSpans) this.metrics.recordRequest(appName, span.statusCode)
+    if (storedSpans.length > 0 || storedChildSpans.length > 0) {
+      this.hub.publish({ type: 'spans', appName, spans: storedSpans, childSpans: storedChildSpans })
     }
     if (droppedCount > 0) this.hub.publish({ type: 'dropped', appName, droppedCount })
   }

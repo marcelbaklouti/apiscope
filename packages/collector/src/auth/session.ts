@@ -11,6 +11,7 @@ export interface SessionClaims {
 
 export interface VerifiedSession extends SessionClaims {
   sessionId: string
+  issuedAt: number
   expiresAt: number
 }
 
@@ -92,14 +93,15 @@ export function createSessionCodec(secret: Uint8Array): SessionCodec {
           audience: sessionAudience,
           requiredClaims: ['sub', 'exp', 'iat', 'jti']
         })
-        const { sub, jti, exp, displayName, mode, credentialVersion, verifiedEmail } = payload
-        if (typeof sub !== 'string' || typeof jti !== 'string' || typeof exp !== 'number' || typeof displayName !== 'string') return null
+        const { sub, jti, exp, iat, displayName, mode, credentialVersion, verifiedEmail } = payload
+        if (typeof sub !== 'string' || typeof jti !== 'string' || typeof exp !== 'number' || typeof iat !== 'number' || typeof displayName !== 'string') return null
         if (mode !== 'password' && mode !== 'oidc') return null
         return {
           subject: sub,
           displayName,
           mode,
           sessionId: jti,
+          issuedAt: iat * 1000,
           expiresAt: exp * 1000,
           ...(typeof credentialVersion === 'string' ? { credentialVersion } : {}),
           ...(typeof verifiedEmail === 'string' ? { verifiedEmail } : {})

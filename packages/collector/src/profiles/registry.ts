@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { ERROR_MESSAGE_MAX_BYTES, PROTOCOL_VERSION, decodeWireMessage, encodeWireMessage, type FlameNode, type ProfileResultMessage } from '@apiscope/core'
+import { ERROR_MESSAGE_MAX_BYTES, PROTOCOL_VERSION, boundText, decodeWireMessage, encodeWireMessage, type FlameNode, type ProfileResultMessage } from '@apiscope/core'
 
 export interface ProfileResult {
   ok: boolean
@@ -81,7 +81,7 @@ export class ProfileChannelRegistry {
     const result: ProfileResult = { ok }
     if (flamegraph !== undefined) result.flamegraph = flamegraph
     if (pprofBase64 !== undefined) result.pprofBase64 = pprofBase64
-    if (error !== undefined) result.error = error.slice(0, ERROR_MESSAGE_MAX_BYTES)
+    if (error !== undefined) result.error = boundText(error, ERROR_MESSAGE_MAX_BYTES)
     pending.resolve(result)
   }
 

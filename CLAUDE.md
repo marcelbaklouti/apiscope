@@ -72,7 +72,7 @@ Run the product locally: `node packages/cli/dist/cli.js dev` starts the collecto
 - `dashboard`: React 19 + Vite + zustand, shipped as static files that the collector serves.
 - `mcp`: MCP server over the collector API.
 
-**Load generation always runs out of process over real HTTP** in collector worker threads, never in the app's event loop. The open (fixed-RPS) model measures latency from the intended send time to avoid coordinated omission; a regression test guards this. Requests in flight are capped per worker; requests that could not be sent are counted as `droppedRequests` and fail every budget.
+**Load generation always runs out of process over real HTTP** in collector worker threads, never in the app's event loop. The open (fixed-RPS) model measures latency from the intended send time to avoid coordinated omission; a regression test guards this. Requests in flight are capped per worker; requests that could not be sent are counted as `droppedRequests` and fail every budget above `droppedRequestsMax` (default 0).
 
 **Self-hosting:** `deploy/compose` (Caddy terminates TLS) and `deploy/helm/apiscope`. No public collector image exists, both use one built from the `Dockerfile`.
 

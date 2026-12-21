@@ -219,7 +219,7 @@ export default defineConfig({
   ci: {
     webServer: { command: 'npm run start' },
     readiness: { url: 'http://localhost:3000/health' },
-    baselinePath: '.apiscope/baseline.json',
+    baselinePath: 'apiscope-baseline.json',
     tolerances: { p95Pct: 10 },
     scenarios: [
       {

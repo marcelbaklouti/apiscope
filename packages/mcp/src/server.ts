@@ -62,6 +62,7 @@ const loadAssertionsSchema = z
     p99MaxMs: z.number().nonnegative().optional(),
     errorRateMax: z.number().min(0).max(1).optional(),
     achievedRpsMin: z.number().nonnegative().optional(),
+    droppedRequestsMax: z.number().int().nonnegative().optional(),
     targets: z
       .record(
         z.string().min(1).max(200),

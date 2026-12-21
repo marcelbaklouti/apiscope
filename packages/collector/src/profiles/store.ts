@@ -20,7 +20,7 @@ interface RetainedProfile {
 
 const MAX_STORED_PROFILES = 50
 const DEFAULT_MAX_STORED_BYTES = 64 * 1024 * 1024
-const FLAME_NODE_BYTES = 120
+const FLAME_NODE_BYTES = 260
 const BYTES_PER_CHARACTER = 2
 
 export function newProfileId(): string {

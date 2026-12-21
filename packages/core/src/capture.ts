@@ -1,5 +1,5 @@
 import { ACTUAL_PATH_MAX_LENGTH, ERROR_MESSAGE_MAX_BYTES, ERROR_STACK_MAX_BYTES, URL_MAX_LENGTH } from './constants'
-import { capBody, redactUrlQuery } from './redact'
+import { capBody, redactTextWithUrls, redactUrlQuery } from './redact'
 import type { SpanError } from './types'
 
 const UNKNOWN_ERROR_MESSAGE = 'Unknown error'
@@ -79,12 +79,12 @@ function describeThrownValue(error: unknown): string {
 
 export function toSpanError(error: unknown): SpanError {
   try {
-    const spanError: SpanError = { message: capBody(describeThrownValue(error), ERROR_MESSAGE_MAX_BYTES).body }
+    const spanError: SpanError = { message: capBody(redactTextWithUrls(describeThrownValue(error)), ERROR_MESSAGE_MAX_BYTES).body }
     if (typeof error !== 'object' || error === null) return spanError
     const name = readProperty(error, 'name')
     if (typeof name === 'string' && name !== '') spanError.name = name
     const stack = readProperty(error, 'stack')
-    if (typeof stack === 'string' && stack !== '') spanError.stack = capBody(stack, ERROR_STACK_MAX_BYTES).body
+    if (typeof stack === 'string' && stack !== '') spanError.stack = capBody(redactTextWithUrls(stack), ERROR_STACK_MAX_BYTES).body
     const digest = readProperty(error, 'digest')
     if (typeof digest === 'string' || typeof digest === 'number') spanError.digest = String(digest)
     return spanError
