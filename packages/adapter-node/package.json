@@ -1,6 +1,6 @@
 {
   "name": "@apiscope/adapter-node",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "MIT",
   "description": "Shared Node.js adapter runtime with span context and undici capture",
   "repository": {
